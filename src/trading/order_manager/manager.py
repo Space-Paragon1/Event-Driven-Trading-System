@@ -1,101 +1,218 @@
-"""Order manager — converts signals into orders that move the position to a target."""
+"""Order manager — converts signals into orders that move each position to a target."""
 
 from __future__ import annotations
 
+import math
+
 from trading.bus.event_bus import EventBus
 from trading.events.types import (
+    CancelOrderEvent,
     Direction,
     FillEvent,
-    MarketDataEvent,
+    OrderCancelledEvent,
     OrderEvent,
     OrderType,
+    PortfolioUpdateEvent,
     RiskVetoEvent,
     SignalEvent,
+    TimeInForce,
 )
+from trading.market_data.state import MarketState
 from trading.portfolio.position import PositionBook
+
+SIZING_MODES = ("fixed", "percent", "atr")
 
 
 class OrderManager:
     """Target-position order sizing.
 
-    Each non-HOLD signal sets a target position and the manager orders the
-    difference between that target and the *projected* position (filled plus
-    still-working orders):
+    Each actionable signal sets a target position and the manager orders the
+    difference between that target and the current position:
 
     ============  ==========================  =============================
     Signal        ``allow_short=False``       ``allow_short=True``
     ============  ==========================  =============================
-    BUY           target ``+quantity``        target ``+quantity``
-    SELL          target ``0`` (exit)         target ``-quantity``
+    BUY           target ``+size``            target ``+size``
+    SELL          target ``0`` (exit)         target ``-size``
+    EXIT          target ``0``                target ``0``
     HOLD          no order                    no order
     ============  ==========================  =============================
 
-    Repeated signals in the same direction therefore never stack exposure, and
-    a vetoed order is removed from the projection so the next signal retries.
+    If the *projected* position (filled plus working orders) already equals
+    the target, nothing happens, so repeated signals never stack exposure.
+    Otherwise any of this manager's working orders for the symbol are
+    cancelled and one order is sent for ``target - filled``.
 
-    Orders are MARKET orders whose ``price`` is the last close, used downstream
-    as a reference price (execution fills at the next bar's open).
+    **Sizing** (``size`` above):
+
+    - ``fixed``:   ``quantity`` shares.
+    - ``percent``: ``percent_equity`` % of current equity, at the last close.
+    - ``atr``:     risk ``risk_pct`` % of equity on a move of
+      ``atr_multiple × ATR(atr_period)``. Volatile symbols get smaller
+      positions. No order is sent until the ATR has warmed up.
+
+    Equity is the latest :class:`PortfolioUpdateEvent` (the previous bar's
+    close), so sizing never uses information from the bar being traded.
+
+    **Order type.** Orders that increase exposure use ``order_type``. A
+    ``LIMIT`` order is priced ``limit_offset_bps`` better than the last close
+    and expires per ``time_in_force``. Orders that reduce or flip a position
+    are always ``MARKET`` so exits are never missed.
 
     Args:
-        quantity:    Absolute target position size in shares.
-        allow_short: Whether SELL signals may open short positions.
+        quantity:          Shares per position for ``fixed`` sizing.
+        allow_short:       Whether SELL signals may open short positions.
+        sizing:            One of :data:`SIZING_MODES`.
+        percent_equity:    Position size for ``percent`` sizing.
+        risk_pct:          Equity risked per position for ``atr`` sizing.
+        atr_period:        ATR look-back for ``atr`` sizing.
+        atr_multiple:      Risk distance in ATRs for ``atr`` sizing.
+        order_type:        ``MARKET`` or ``LIMIT`` for exposure-increasing orders.
+        limit_offset_bps:  How far below (buys) / above (sells) the last close to place limits.
+        time_in_force:     Time in force for limit orders.
+        starting_equity:   Equity until the first portfolio snapshot arrives.
+        market:            Shared :class:`MarketState`. If omitted the manager owns one.
     """
 
-    def __init__(self, quantity: int = 100, allow_short: bool = False) -> None:
+    def __init__(
+        self,
+        quantity: int = 100,
+        allow_short: bool = False,
+        *,
+        sizing: str = "fixed",
+        percent_equity: float = 10.0,
+        risk_pct: float = 1.0,
+        atr_period: int = 14,
+        atr_multiple: float = 2.0,
+        order_type: OrderType = OrderType.MARKET,
+        limit_offset_bps: float = 0.0,
+        time_in_force: TimeInForce = TimeInForce.DAY,
+        starting_equity: float = 100_000.0,
+        market: MarketState | None = None,
+    ) -> None:
         if quantity <= 0:
             raise ValueError(f"quantity must be positive, got {quantity}")
+        if sizing not in SIZING_MODES:
+            raise ValueError(f"sizing must be one of {SIZING_MODES}, got {sizing!r}")
+        if order_type is OrderType.STOP:
+            raise ValueError("order_type must be MARKET or LIMIT")
+        if limit_offset_bps < 0:
+            raise ValueError(f"limit_offset_bps must be non-negative, got {limit_offset_bps}")
         self.quantity = quantity
         self.allow_short = allow_short
+        self.sizing = sizing
+        self.percent_equity = percent_equity
+        self.risk_pct = risk_pct
+        self.atr_period = atr_period
+        self.atr_multiple = atr_multiple
+        self.order_type = order_type
+        self.limit_offset_bps = limit_offset_bps
+        self.time_in_force = time_in_force
+        self.equity = starting_equity
+        self._owns_market = market is None
+        self.market = market if market is not None else MarketState([atr_period])
         self._bus: EventBus | None = None
         self._book = PositionBook()
-        self._last_close: dict[str, float] = {}
         self._next_id = 1
 
     def register(self, bus: EventBus) -> None:
         self._bus = bus
-        bus.subscribe(MarketDataEvent, self._on_market_data)
+        if self._owns_market:
+            self.market.register(bus)
         bus.subscribe(SignalEvent, self._on_signal)
         bus.subscribe(FillEvent, self._book.on_fill)
-        bus.subscribe(RiskVetoEvent, self._on_veto)
+        bus.subscribe(RiskVetoEvent, self._on_order_gone)
+        bus.subscribe(OrderCancelledEvent, self._on_order_gone)
+        bus.subscribe(PortfolioUpdateEvent, self._on_portfolio_update)
 
     # ------------------------------------------------------------------
 
-    def target_for(self, direction: Direction) -> int | None:
-        """Target position implied by *direction*, or ``None`` to leave it unchanged."""
-        if direction is Direction.BUY:
+    def position_size(self, symbol: str) -> int | None:
+        """Absolute target size for a new position, or ``None`` if it cannot be sized yet."""
+        if self.sizing == "fixed":
             return self.quantity
-        if direction is Direction.SELL:
-            return -self.quantity if self.allow_short else 0
-        return None
+        price = self.market.last_close(symbol)
+        if price is None or price <= 0 or self.equity <= 0:
+            return None
+        if self.sizing == "percent":
+            shares = math.floor(self.equity * self.percent_equity / 100.0 / price)
+        else:
+            atr = self.market.atr(symbol, self.atr_period)
+            if not atr:
+                return None
+            shares = math.floor(self.equity * self.risk_pct / 100.0 / (self.atr_multiple * atr))
+        return shares or None
 
-    def _on_market_data(self, event: MarketDataEvent) -> None:
-        self._last_close[event.symbol] = event.close
+    def target_for(self, direction: Direction, symbol: str = "") -> int | None:
+        """Target position implied by *direction*, or ``None`` to leave it unchanged."""
+        if direction is Direction.EXIT:
+            return 0
+        if direction is Direction.SELL and not self.allow_short:
+            return 0
+        if direction not in (Direction.BUY, Direction.SELL):
+            return None
+        size = self.position_size(symbol)
+        if size is None:
+            return None
+        return size if direction is Direction.BUY else -size
 
-    def _on_veto(self, event: RiskVetoEvent) -> None:
+    # ------------------------------------------------------------------
+
+    def _on_portfolio_update(self, event: PortfolioUpdateEvent) -> None:
+        self.equity = event.equity
+
+    def _on_order_gone(self, event: RiskVetoEvent | OrderCancelledEvent) -> None:
         self._book.cancel(event.order_id)
 
     def _on_signal(self, event: SignalEvent) -> None:
-        if self._bus is None:
-            raise RuntimeError("OrderManager.register() must be called before use")
-
-        target = self.target_for(event.direction)
-        if target is None:
+        bus = self._require_bus()
+        target = self.target_for(event.direction, event.symbol)
+        if target is None or target == self._book.projected(event.symbol):
             return
-        delta = target - self._book.projected(event.symbol)
+
+        for order_id in self._book.working_ids(event.symbol):
+            bus.publish(
+                CancelOrderEvent(
+                    symbol=event.symbol,
+                    timestamp=event.timestamp,
+                    order_id=order_id,
+                    reason="replaced by a new signal",
+                )
+            )
+            self._book.cancel(order_id)
+
+        filled = self._book.filled(event.symbol)
+        delta = target - filled
         if delta == 0:
             return
+
+        ref = self.market.last_close(event.symbol) or 0.0
+        direction = Direction.BUY if delta > 0 else Direction.SELL
+        order_type, limit_price, tif = OrderType.MARKET, None, TimeInForce.GTC
+        if abs(target) > abs(filled) and self.order_type is OrderType.LIMIT and ref > 0:
+            offset = self.limit_offset_bps / 10_000.0
+            factor = 1.0 - offset if direction is Direction.BUY else 1.0 + offset
+            order_type, tif = OrderType.LIMIT, self.time_in_force
+            limit_price = round(ref * factor, 4)
 
         order_id = f"O{self._next_id:06d}"
         self._next_id += 1
         self._book.add_working(order_id, event.symbol, delta)
-        self._bus.publish(
+        bus.publish(
             OrderEvent(
                 symbol=event.symbol,
                 timestamp=event.timestamp,
                 order_id=order_id,
-                order_type=OrderType.MARKET,
-                direction=Direction.BUY if delta > 0 else Direction.SELL,
+                order_type=order_type,
+                direction=direction,
                 quantity=abs(delta),
-                price=self._last_close.get(event.symbol, 0.0),
+                price=ref,
+                limit_price=limit_price,
+                time_in_force=tif,
             )
         )
+
+    def _require_bus(self) -> EventBus:
+        if self._bus is None:
+            raise RuntimeError("OrderManager.register() must be called before use")
+        return self._bus

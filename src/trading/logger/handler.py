@@ -17,7 +17,9 @@ from trading.events.types import (
     Event,
     FillEvent,
     MarketDataEvent,
+    OrderCancelledEvent,
     OrderEvent,
+    OrderType,
     PortfolioUpdateEvent,
     RiskVetoEvent,
     SignalEvent,
@@ -39,6 +41,7 @@ class EventLogger:
         bus.subscribe(OrderEvent, self._on_order)
         bus.subscribe(ApprovedOrderEvent, self._on_approved_order)
         bus.subscribe(RiskVetoEvent, self._on_risk_veto)
+        bus.subscribe(OrderCancelledEvent, self._on_cancelled)
         bus.subscribe(FillEvent, self._on_fill)
         bus.subscribe(PortfolioUpdateEvent, self._on_portfolio_update)
 
@@ -59,8 +62,8 @@ class EventLogger:
 
     def _on_order(self, e: OrderEvent) -> None:
         logger.info(
-            "[Order]      %s %s  %s %s %d @ ref %.2f",
-            e.symbol, _ts(e), e.order_id, e.direction.name, e.quantity, e.price,
+            "[Order]      %s %s  %s %s %d %s  (%s)",
+            e.symbol, _ts(e), e.order_id, e.direction.name, e.quantity, _describe(e), e.tag,
         )  # fmt: skip
 
     def _on_approved_order(self, e: ApprovedOrderEvent) -> None:
@@ -69,6 +72,12 @@ class EventLogger:
     def _on_risk_veto(self, e: RiskVetoEvent) -> None:
         logger.warning("[RiskVeto]   %s %s  %s  %s", e.symbol, _ts(e), e.order_id, e.reason)
 
+    def _on_cancelled(self, e: OrderCancelledEvent) -> None:
+        logger.info(
+            "[Cancelled]  %s %s  %s unfilled=%d  %s",
+            e.symbol, _ts(e), e.order_id, e.unfilled_quantity, e.reason,
+        )  # fmt: skip
+
     def _on_fill(self, e: FillEvent) -> None:
         logger.info(
             "[Fill]       %s %s  %s %s %d @ %.4f  comm=%.2f",
@@ -76,8 +85,16 @@ class EventLogger:
         )  # fmt: skip
 
     def _on_portfolio_update(self, e: PortfolioUpdateEvent) -> None:
+        held = " ".join(f"{p.symbol}={p.quantity}" for p in e.positions if p.quantity) or "flat"
         logger.debug(
-            "[Portfolio]  %s %s  pos=%d avg=%.2f rpnl=%.2f upnl=%.2f cash=%.2f equity=%.2f",
-            e.symbol, _ts(e), e.position, e.avg_cost, e.realized_pnl, e.unrealized_pnl,
-            e.cash, e.equity,
+            "[Portfolio]  %s  %s  rpnl=%.2f upnl=%.2f cash=%.2f equity=%.2f",
+            _ts(e), held, e.realized_pnl, e.unrealized_pnl, e.cash, e.equity,
         )  # fmt: skip
+
+
+def _describe(order: OrderEvent) -> str:
+    if order.order_type is OrderType.LIMIT:
+        return f"LIMIT {order.limit_price:.2f} {order.time_in_force.name}"
+    if order.order_type is OrderType.STOP:
+        return f"STOP {order.stop_price:.2f} {order.time_in_force.name}"
+    return f"MARKET @ ref {order.price:.2f}"

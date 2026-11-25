@@ -73,3 +73,55 @@ class RSI:
             return 50.0 if self._avg_gain == 0.0 else 100.0
         rs = self._avg_gain / self._avg_loss
         return 100.0 - 100.0 / (1.0 + rs)
+
+
+class ATR:
+    """Average True Range with Wilder's smoothing.
+
+    True range is ``max(high - low, |high - prev_close|, |low - prev_close|)``
+    (just ``high - low`` for the first bar). The first ATR is the simple mean
+    of the first *period* true ranges; later values use Wilder's recursion.
+    """
+
+    def __init__(self, period: int = 14) -> None:
+        if period < 1:
+            raise ValueError(f"period must be at least 1, got {period}")
+        self.period = period
+        self._prev_close: float | None = None
+        self._seed: list[float] = []
+        self.value: float | None = None
+
+    def update(self, high: float, low: float, close: float) -> float | None:
+        if self._prev_close is None:
+            tr = high - low
+        else:
+            tr = max(high - low, abs(high - self._prev_close), abs(low - self._prev_close))
+        self._prev_close = close
+
+        if self.value is None:
+            self._seed.append(tr)
+            if len(self._seed) < self.period:
+                return None
+            self.value = math.fsum(self._seed) / self.period
+        else:
+            self.value = (self.value * (self.period - 1) + tr) / self.period
+        return self.value
+
+
+class RollingStats:
+    """Rolling mean and sample standard deviation over the last *period* values."""
+
+    def __init__(self, period: int) -> None:
+        if period < 2:
+            raise ValueError(f"period must be at least 2, got {period}")
+        self.period = period
+        self._window: deque[float] = deque(maxlen=period)
+
+    def update(self, value: float) -> tuple[float, float] | None:
+        """Return ``(mean, std)`` once *period* values have been seen."""
+        self._window.append(value)
+        if len(self._window) < self.period:
+            return None
+        mean = math.fsum(self._window) / self.period
+        var = math.fsum((x - mean) ** 2 for x in self._window) / (self.period - 1)
+        return mean, math.sqrt(var)

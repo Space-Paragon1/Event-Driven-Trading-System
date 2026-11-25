@@ -1,33 +1,39 @@
-"""Backtest engine — wires the pipeline from a config and drives it bar by bar."""
+"""Backtest engine — wires the pipeline from a config and drives it slice by slice."""
 
 from __future__ import annotations
 
 import contextlib
 import logging
+import random
 import uuid
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 from trading.bus.event_bus import Component, EventBus
 from trading.config import BacktestConfig
 from trading.errors import DataError
-from trading.events.types import EndOfBarEvent, FillEvent
+from trading.events.types import EndOfBarEvent, FillEvent, OrderType, TimeInForce
 from trading.execution.simulator import ExecutionSimulator
 from trading.logger.handler import EventLogger
 from trading.market_data.csv_loader import CSVFeed
-from trading.market_data.feed import Feed, SyntheticFeed
+from trading.market_data.feed import Feed, SyntheticFeed, merge_feeds
+from trading.market_data.state import MarketState
 from trading.market_data.yfinance_loader import YFinanceFeed
-from trading.metrics.calculator import PerformanceMetrics, PerformanceReport
+from trading.metrics.calculator import PerformanceMetrics, PerformanceReport, SymbolStats
 from trading.metrics.trades import Trade
+from trading.order_manager.exits import ExitManager
 from trading.order_manager.manager import OrderManager
 from trading.persistence.sqlite_writer import SQLiteWriter
 from trading.portfolio.tracker import PortfolioTracker
 from trading.risk.manager import RiskManager
-from trading.signal.base import Strategy
+from trading.signal.base import AnyStrategy
 from trading.signal.registry import build_strategy
 
 log = logging.getLogger(__name__)
+
+PriceSeries = tuple[tuple[datetime, float], ...]
 
 
 @dataclass(frozen=True)
@@ -37,119 +43,200 @@ class BacktestResult:
     run_id: str
     config: BacktestConfig
     strategy: str
+    symbols: tuple[str, ...]
     report: PerformanceReport
-    equity_curve: tuple[tuple[datetime, float], ...]
-    prices: tuple[tuple[datetime, float], ...]
+    equity_curve: PriceSeries
+    prices: Mapping[str, PriceSeries]
     fills: tuple[FillEvent, ...]
     trades: tuple[Trade, ...]
+    symbol_stats: tuple[SymbolStats, ...] = field(default=())
 
     @property
-    def symbol(self) -> str:
-        return self.config.simulation.symbol
+    def label(self) -> str:
+        """Human-readable symbol list, e.g. ``"AAPL, MSFT"``."""
+        return ", ".join(self.symbols)
+
+    @property
+    def start(self) -> datetime | None:
+        return self.equity_curve[0][0] if self.equity_curve else None
+
+    @property
+    def end(self) -> datetime | None:
+        return self.equity_curve[-1][0] if self.equity_curve else None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "run_id": self.run_id,
-            "symbol": self.symbol,
+            "symbols": list(self.symbols),
             "strategy": self.strategy,
             "data_source": self.config.simulation.data_source,
+            "start": self.start.isoformat() if self.start else None,
+            "end": self.end.isoformat() if self.end else None,
             "metrics": self.report.to_dict(),
+            "by_symbol": [s.to_dict() for s in self.symbol_stats],
         }
 
     def __str__(self) -> str:
         sim = self.config.simulation
-        first = self.prices[0][0].date() if self.prices else "-"
-        last = self.prices[-1][0].date() if self.prices else "-"
+        first = self.start.date() if self.start else "-"
+        last = self.end.date() if self.end else "-"
         header = (
-            f"\nBacktest  {self.symbol} | {self.strategy} | {sim.data_source} data | "
+            f"\nBacktest  {self.label} | {self.strategy} | {sim.data_source} data | "
             f"{self.report.n_bars} bars ({first} to {last})"
         )
-        return header + "\n" + str(self.report)
+        out = header + "\n" + str(self.report)
+        if len(self.symbol_stats) > 1:
+            out += "\n" + _symbol_table(self.symbol_stats)
+        return out
 
 
 class BacktestEngine:
     """Builds every component from a :class:`BacktestConfig` and runs the simulation.
 
-    **The event loop.** For each bar the engine:
+    **The event loop.** Feeds are merged into chronological *time slices*
+    (every bar sharing a timestamp). For each slice the engine:
 
-    1. publishes the :class:`MarketDataEvent` and drains the bus, which lets
-       the whole cascade (fills for orders from the previous bar, the new
-       signal, the order, the risk decision) settle, and then
-    2. publishes an :class:`EndOfBarEvent` and drains again, which triggers the
-       portfolio's mark-to-market snapshot.
+    1. publishes the slice's :class:`MarketDataEvent` s and drains the bus,
+       which lets the whole cascade settle: fills for earlier orders, new
+       signals, orders and risk decisions; then
+    2. publishes an :class:`EndOfBarEvent` and drains again, which triggers
+       the portfolio's mark-to-market snapshot and cross-sectional strategies.
 
-    Only then is the next bar read. Every component therefore sees a strictly
-    causal stream, and orders placed on bar *t* fill on bar *t+1*.
+    Only then is the next slice read. Every component therefore sees a
+    strictly causal stream, and orders placed on slice *t* trade on a later
+    slice.
+
+    **Warm-up.** Slices before ``warmup_until`` are shown only to the
+    strategy and the shared market state (indicators, ATR), never to the
+    portfolio, risk, metrics or persistence. Walk-forward testing uses this
+    so a test window starts with warmed-up indicators but no trades.
 
     Args:
-        config:   Run configuration.
-        feed:     Optional feed override (defaults to the one in *config*).
-        strategy: Optional strategy override, e.g. a custom :class:`Strategy`
-                  subclass that is not in the registry.
+        config:       Run configuration.
+        feeds:        Optional feed overrides, one per symbol (defaults to *config*).
+        feed:         Shorthand for a single feed.
+        strategy:     Optional strategy override, e.g. a custom :class:`Strategy`
+                      subclass that is not in the registry.
+        warmup_until: First timestamp that counts. Earlier slices only warm up.
+        run_id:       Identifier for the run (random by default).
     """
 
     def __init__(
         self,
         config: BacktestConfig | None = None,
         *,
+        feeds: Sequence[Feed] | None = None,
         feed: Feed | None = None,
-        strategy: Strategy | None = None,
+        strategy: AnyStrategy | None = None,
+        warmup_until: datetime | None = None,
+        run_id: str | None = None,
     ) -> None:
+        if feed is not None and feeds is not None:
+            raise ValueError("pass feed or feeds, not both")
         self.config = config or BacktestConfig()
-        self._feed = feed
+        self._feeds = [feed] if feed is not None else feeds
         self._strategy = strategy
+        self._warmup_until = warmup_until
+        self._run_id = run_id
 
     def run(self) -> BacktestResult:
         cfg = self.config
-        run_id = uuid.uuid4().hex[:12]
+        run_id = self._run_id or uuid.uuid4().hex[:12]
         cash = cfg.portfolio.starting_cash
 
-        feed = self._feed if self._feed is not None else build_feed(cfg)
+        feeds = list(self._feeds) if self._feeds is not None else build_feeds(cfg)
+        symbols = tuple(f.symbol for f in feeds)
         strategy = (
             self._strategy
             if self._strategy is not None
-            else build_strategy(cfg.strategy, cfg.simulation.seed)
+            else build_strategy(cfg.strategy, cfg.simulation.seed, symbols)
         )
         strategy_name = strategy.name
+
+        om, ex, rk = cfg.order_manager, cfg.exits, cfg.risk
+        market = MarketState(atr_periods={om.atr_period, ex.atr_period})
         execution = ExecutionSimulator(
             slippage_bps=cfg.execution.slippage_bps,
             commission_per_share=cfg.execution.commission_per_share,
+            commission_min=cfg.execution.commission_min,
+            max_volume_pct=cfg.execution.max_volume_pct,
         )
         metrics = PerformanceMetrics(
             starting_equity=cash,
             periods_per_year=cfg.periods_per_year,
             risk_free_rate=cfg.metrics.risk_free_rate,
         )
-
-        bus = EventBus()
         components: list[Component] = [
+            market,
             execution,
             PortfolioTracker(starting_cash=cash),
             strategy,
-            OrderManager(cfg.order_manager.quantity, cfg.order_manager.allow_short),
-            RiskManager(cfg.risk.max_position, cfg.risk.max_drawdown_pct, starting_equity=cash),
+            OrderManager(
+                om.quantity,
+                om.allow_short,
+                sizing=om.sizing,
+                percent_equity=om.percent_equity,
+                risk_pct=om.risk_pct,
+                atr_period=om.atr_period,
+                atr_multiple=om.atr_multiple,
+                order_type=OrderType[om.order_type.upper()],
+                limit_offset_bps=om.limit_offset_bps,
+                time_in_force=TimeInForce[om.time_in_force.upper()],
+                starting_equity=cash,
+                market=market,
+            ),
+        ]
+        if ex.enabled:
+            components.append(
+                ExitManager(
+                    stop_loss_pct=ex.stop_loss_pct,
+                    take_profit_pct=ex.take_profit_pct,
+                    stop_loss_atr=ex.stop_loss_atr,
+                    atr_period=ex.atr_period,
+                    market=market,
+                )
+            )
+        components += [
+            RiskManager(
+                rk.max_position,
+                rk.max_drawdown_pct,
+                starting_equity=cash,
+                max_position_pct=rk.max_position_pct,
+                max_gross_leverage=rk.max_gross_leverage,
+                market=market,
+            ),
             metrics,
             EventLogger(),
         ]
+
+        warmup = EventBus()
+        market.register(warmup)
+        strategy.register(warmup)
+        bus = EventBus()
+        trading = False
 
         with contextlib.ExitStack() as stack:
             db: SQLiteWriter | None = None
             if cfg.persistence.enabled:
                 db = stack.enter_context(SQLiteWriter(cfg.persistence.db_path, run_id))
-                db.start_run(symbol=feed.symbol, strategy=strategy_name, config=cfg.to_dict())
+                db.start_run(symbols=symbols, strategy=strategy_name, config=cfg.to_dict())
                 components.append(db)
 
-            for component in components:
-                component.register(bus)
-
-            for bar in feed:
-                bus.publish(bar)
-                bus.run()
-                bus.publish(EndOfBarEvent(symbol=bar.symbol, timestamp=bar.timestamp))
-                bus.run()
+            for timestamp, bars in merge_feeds(feeds):
+                if not trading and (self._warmup_until is None or timestamp >= self._warmup_until):
+                    for component in components:
+                        component.register(bus)
+                    trading = True
+                target = bus if trading else warmup
+                for bar in bars:
+                    target.publish(bar)
+                target.run()
+                target.publish(EndOfBarEvent(timestamp=timestamp))
+                target.run()
 
             if not metrics.equity_curve:
-                raise DataError(f"the {cfg.simulation.data_source} feed produced no bars")
+                source = cfg.simulation.data_source if self._feeds is None else "given"
+                raise DataError(f"the {source} feed produced no bars to trade on")
             if execution.working_orders:
                 log.info(
                     "%d order(s) still working when the data ended (never filled)",
@@ -164,27 +251,49 @@ class BacktestEngine:
             run_id=run_id,
             config=cfg,
             strategy=strategy_name,
+            symbols=symbols,
             report=report,
             equity_curve=tuple(metrics.equity_curve),
-            prices=tuple(metrics.prices),
+            prices={sym: tuple(px) for sym, px in metrics.prices.items()},
             fills=tuple(metrics.fills),
             trades=tuple(metrics.trades),
+            symbol_stats=metrics.symbol_stats(),
         )
 
 
-def build_feed(cfg: BacktestConfig) -> Feed:
-    """Construct the feed described by ``cfg.simulation``."""
+def build_feeds(cfg: BacktestConfig) -> list[Feed]:
+    """Construct one feed per symbol, as described by ``cfg.simulation``."""
     sim = cfg.simulation
     if sim.data_source == "yfinance":
-        return YFinanceFeed(sim.symbol, start=sim.start, end=sim.end, interval=sim.interval)
+        return [
+            YFinanceFeed(sym, start=sim.start, end=sim.end, interval=sim.interval)
+            for sym in sim.symbols
+        ]
     if sim.data_source == "csv":
-        assert sim.csv_path is not None  # guaranteed by SimulationConfig validation
-        return CSVFeed(sim.csv_path, symbol=sim.symbol)
-    return SyntheticFeed(
-        sim.symbol,
-        n_bars=sim.n_bars,
-        seed=sim.seed,
-        start_price=sim.start_price,
-        annual_drift=sim.annual_drift,
-        annual_volatility=sim.annual_volatility,
-    )
+        return [CSVFeed(sim.csv_path_for(sym), symbol=sym) for sym in sim.symbols]
+    # Seeded runs are reproducible; unseeded ones still share one market factor.
+    market_seed = sim.seed + 1_000_003 if sim.seed is not None else random.getrandbits(32)
+    return [
+        SyntheticFeed(
+            sym,
+            n_bars=sim.n_bars,
+            seed=None if sim.seed is None else sim.seed + i,
+            start_price=sim.start_price,
+            annual_drift=sim.annual_drift,
+            annual_volatility=sim.annual_volatility,
+            correlation=sim.correlation,
+            market_seed=market_seed,
+        )
+        for i, sym in enumerate(sim.symbols)
+    ]
+
+
+def _symbol_table(rows: Sequence[SymbolStats]) -> str:
+    head = f"  {'Symbol':<8}{'Net P&L':>13}{'Trips':>7}{'Win %':>8}{'Fills':>7}{'B&H %':>9}"
+    lines = [head, "  " + "-" * (len(head) - 2)]
+    for r in rows:
+        lines.append(
+            f"  {r.symbol:<8}{r.net_pnl:>13,.2f}{r.round_trips:>7}{r.win_rate_pct:>8.1f}"
+            f"{r.fills:>7}{r.buy_hold_return_pct:>+9.2f}"
+        )
+    return "\n".join(lines) + "\n"

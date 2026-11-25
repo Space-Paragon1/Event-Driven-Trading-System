@@ -66,12 +66,13 @@ class PositionBook:
     arrives. Order sizing and pre-trade risk must therefore use
     :meth:`projected` (filled + working) or they will double-count.
 
-    Partial fills are not modelled: a fill completes its order.
+    Partial fills reduce an order's working quantity; the order leaves the
+    book when it is completely filled or cancelled.
     """
 
     def __init__(self) -> None:
         self._filled: defaultdict[str, int] = defaultdict(int)
-        self._working: dict[str, tuple[str, int]] = {}  # order_id -> (symbol, signed qty)
+        self._working: dict[str, tuple[str, int]] = {}  # order_id -> (symbol, signed qty left)
 
     def add_working(self, order_id: str, symbol: str, signed_qty: int) -> None:
         self._working[order_id] = (symbol, signed_qty)
@@ -80,12 +81,26 @@ class PositionBook:
         self._working.pop(order_id, None)
 
     def on_fill(self, fill: FillEvent) -> None:
-        self._working.pop(fill.order_id, None)
         self._filled[fill.symbol] += fill.signed_quantity
+        entry = self._working.get(fill.order_id)
+        if entry is None:
+            return  # an order this book does not track (e.g. a protective stop)
+        symbol, left = entry
+        remaining = left - fill.signed_quantity
+        if remaining == 0 or (remaining > 0) != (left > 0):
+            del self._working[fill.order_id]
+        else:
+            self._working[fill.order_id] = (symbol, remaining)
 
     def filled(self, symbol: str) -> int:
         return self._filled.get(symbol, 0)
 
+    def working(self, symbol: str) -> int:
+        """Signed quantity still working in *symbol*."""
+        return sum(qty for sym, qty in self._working.values() if sym == symbol)
+
+    def working_ids(self, symbol: str) -> list[str]:
+        return [oid for oid, (sym, _) in self._working.items() if sym == symbol]
+
     def projected(self, symbol: str) -> int:
-        working = sum(qty for sym, qty in self._working.values() if sym == symbol)
-        return self.filled(symbol) + working
+        return self.filled(symbol) + self.working(symbol)

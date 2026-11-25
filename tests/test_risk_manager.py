@@ -103,3 +103,75 @@ def test_trading_resumes_after_recovery() -> None:
 def test_invalid_limits_raise(kwargs: dict[str, float]) -> None:
     with pytest.raises(ValueError):  # noqa: PT011
         RiskManager(**kwargs)  # type: ignore[arg-type]
+
+
+def test_reduce_only_orders_are_always_approved() -> None:
+    from tests.factories import ts
+    from trading.events.types import OrderEvent, OrderType
+
+    stop = OrderEvent(
+        symbol="AAPL", timestamp=ts(), order_id="X1", order_type=OrderType.STOP,
+        direction=SELL, quantity=10_000, price=100.0, stop_price=90.0, reduce_only=True,
+    )  # fmt: skip
+    approved, vetoed = _run(RiskManager(max_position=10, max_drawdown_pct=1.0), snapshot(50_000.0),
+                            stop)  # fmt: skip
+    assert [a.order_id for a in approved] == ["X1"]
+    assert vetoed == []
+
+
+def test_position_value_limit() -> None:
+    from tests.factories import bar
+
+    approved, vetoed = _run(
+        RiskManager(max_position=None, max_position_pct=10.0, starting_equity=100_000.0),
+        bar(100.0),
+        order(BUY, 100, order_id="ok"),  # $10k = 10 %
+        order(BUY, 1, order_id="too_much"),
+    )
+    assert [a.order_id for a in approved] == ["ok"]
+    assert "position value" in vetoed[0].reason
+
+
+def test_gross_leverage_limit_spans_symbols() -> None:
+    from tests.factories import bar
+
+    approved, vetoed = _run(
+        RiskManager(max_position=None, max_gross_leverage=1.0, starting_equity=100_000.0),
+        bar(100.0, symbol="AAA"),
+        bar(100.0, symbol="BBB"),
+        order(BUY, 600, order_id="a", symbol="AAA"),
+        order(SELL, 400, order_id="b", symbol="BBB"),  # gross 100 % -> ok
+        order(SELL, 1, order_id="c", symbol="BBB"),
+    )
+    assert [a.order_id for a in approved] == ["a", "b"]
+    assert "gross leverage" in vetoed[0].reason
+
+
+def test_cancel_request_frees_projected_exposure() -> None:
+    from tests.factories import ts
+    from trading.events.types import CancelOrderEvent
+
+    approved, vetoed = _run(
+        RiskManager(max_position=150),
+        order(BUY, 100, order_id="O1"),
+        CancelOrderEvent(symbol="AAPL", timestamp=ts(), order_id="O1"),
+        order(BUY, 100, order_id="O2"),
+    )
+    assert [a.order_id for a in approved] == ["O1", "O2"]
+    assert vetoed == []
+
+
+def test_limits_can_be_disabled() -> None:
+    approved, vetoed = _run(
+        RiskManager(max_position=None, max_drawdown_pct=None, starting_equity=100_000.0),
+        snapshot(10_000.0),
+        order(BUY, 1_000_000),
+    )
+    assert len(approved) == 1
+    assert vetoed == []
+
+
+@pytest.mark.parametrize("kwargs", [{"max_position_pct": 0.0}, {"max_gross_leverage": -1.0}])
+def test_invalid_optional_limits_raise(kwargs: dict[str, float]) -> None:
+    with pytest.raises(ValueError):  # noqa: PT011
+        RiskManager(**kwargs)  # type: ignore[arg-type]

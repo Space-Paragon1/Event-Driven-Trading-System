@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import math
+from collections import defaultdict
 from dataclasses import asdict, dataclass
 from datetime import datetime
 
 from trading.bus.event_bus import EventBus
-from trading.events.types import FillEvent, MarketDataEvent, PortfolioUpdateEvent
+from trading.events.types import (
+    FillEvent,
+    MarketDataEvent,
+    OrderCancelledEvent,
+    PortfolioUpdateEvent,
+    RiskVetoEvent,
+)
 from trading.metrics import stats
 from trading.metrics.trades import Trade, TradeTracker
 
@@ -27,18 +34,27 @@ class PerformanceReport:
     max_drawdown_pct: float
     max_drawdown_bars: int
     calmar_ratio: float
-    benchmark_return_pct: float  # buy-and-hold, first close to last close
+    benchmark_return_pct: float  # equal-weight buy-and-hold, first close to last close
     total_trades: int  # closed round trips
     win_rate_pct: float
     profit_factor: float
     avg_trade_pnl: float
     total_fills: int
     total_commission: float
-    exposure_pct: float  # share of bars with a non-zero position
+    exposure_pct: float  # share of bars with any open position
+    turnover: float  # traded notional / average equity
+    risk_vetoes: int
+    cancelled_orders: int
 
     def to_dict(self) -> dict[str, float | int | None]:
         """JSON-safe dict (non-finite values become ``None``)."""
         return {k: _finite_or_none(v) for k, v in asdict(self).items()}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, float | int | None]) -> PerformanceReport:
+        """Inverse of :meth:`to_dict` (``None`` ratios become ``inf``)."""
+        values = {k: (math.inf if v is None else v) for k, v in data.items() if k in _FIELDS}
+        return cls(**values)  # type: ignore[arg-type]
 
     def __str__(self) -> str:
         rows = [
@@ -59,6 +75,8 @@ class PerformanceReport:
             ("Fills", f"{self.total_fills}"),
             ("Commission", f"${self.total_commission:,.2f}"),
             ("Exposure", f"{self.exposure_pct:.1f} %"),
+            ("Turnover", f"{self.turnover:.2f}x"),
+            ("Risk vetoes", f"{self.risk_vetoes}"),
         ]
         width = 46
         lines = ["", "=" * width, "  PERFORMANCE REPORT", "=" * width]
@@ -68,11 +86,33 @@ class PerformanceReport:
         return "\n".join(lines)
 
 
+_FIELDS = set(PerformanceReport.__dataclass_fields__)
+
+
+@dataclass(frozen=True, slots=True)
+class SymbolStats:
+    """Per-symbol contribution to a backtest."""
+
+    symbol: str
+    fills: int
+    round_trips: int
+    win_rate_pct: float
+    realized_pnl: float  # before commissions
+    unrealized_pnl: float
+    commission: float
+    net_pnl: float  # realized + unrealized - commission
+    final_position: int
+    buy_hold_return_pct: float
+
+    def to_dict(self) -> dict[str, float | int | str]:
+        return asdict(self)
+
+
 class PerformanceMetrics:
     """Event-driven metrics collector.
 
-    Records one equity point per :class:`PortfolioUpdateEvent` (one per bar),
-    every fill, and every close price, then computes a
+    Records one equity point per :class:`PortfolioUpdateEvent` (one per time
+    slice), every fill, and every close per symbol, then computes a
     :class:`PerformanceReport` on demand.
 
     Args:
@@ -94,15 +134,20 @@ class PerformanceMetrics:
         self.periods_per_year = periods_per_year
         self.risk_free_rate = risk_free_rate
         self.equity_curve: list[tuple[datetime, float]] = []
-        self.prices: list[tuple[datetime, float]] = []
+        self.prices: defaultdict[str, list[tuple[datetime, float]]] = defaultdict(list)
         self.fills: list[FillEvent] = []
+        self.last_update: PortfolioUpdateEvent | None = None
         self._trades = TradeTracker()
         self._bars_exposed = 0
+        self._vetoes = 0
+        self._cancelled = 0
 
     def register(self, bus: EventBus) -> None:
         bus.subscribe(MarketDataEvent, self._on_market_data)
         bus.subscribe(FillEvent, self._on_fill)
         bus.subscribe(PortfolioUpdateEvent, self._on_portfolio_update)
+        bus.subscribe(RiskVetoEvent, self._on_veto)
+        bus.subscribe(OrderCancelledEvent, self._on_cancelled)
 
     @property
     def trades(self) -> list[Trade]:
@@ -111,7 +156,7 @@ class PerformanceMetrics:
     # ------------------------------------------------------------------
 
     def _on_market_data(self, event: MarketDataEvent) -> None:
-        self.prices.append((event.timestamp, event.close))
+        self.prices[event.symbol].append((event.timestamp, event.close))
 
     def _on_fill(self, event: FillEvent) -> None:
         self.fills.append(event)
@@ -119,8 +164,15 @@ class PerformanceMetrics:
 
     def _on_portfolio_update(self, event: PortfolioUpdateEvent) -> None:
         self.equity_curve.append((event.timestamp, event.equity))
-        if event.position != 0:
+        self.last_update = event
+        if not event.is_flat:
             self._bars_exposed += 1
+
+    def _on_veto(self, _event: RiskVetoEvent) -> None:
+        self._vetoes += 1
+
+    def _on_cancelled(self, _event: OrderCancelledEvent) -> None:
+        self._cancelled += 1
 
     # ------------------------------------------------------------------
 
@@ -133,7 +185,9 @@ class PerformanceMetrics:
         pnls = [t.pnl for t in self.trades]
         wins = sum(1 for p in pnls if p > 0)
         n_bars = len(self.equity_curve)
-        closes = [c for _, c in self.prices]
+        benchmarks = [stats.total_return([c for _, c in px]) for px in self.prices.values()]
+        notional = math.fsum(f.quantity * f.fill_price for f in self.fills)
+        mean_equity = math.fsum(equity) / len(equity)
 
         return PerformanceReport(
             starting_equity=round(self.starting_equity, 2),
@@ -147,7 +201,9 @@ class PerformanceMetrics:
             max_drawdown_pct=round(dd_depth * 100, 4),
             max_drawdown_bars=dd_bars,
             calmar_ratio=round(stats.calmar_ratio(cagr, dd_depth), 4),
-            benchmark_return_pct=round(stats.total_return(closes) * 100, 4),
+            benchmark_return_pct=(
+                round(math.fsum(benchmarks) / len(benchmarks) * 100, 4) if benchmarks else 0.0
+            ),
             total_trades=len(pnls),
             win_rate_pct=round(wins / len(pnls) * 100, 4) if pnls else 0.0,
             profit_factor=round(stats.profit_factor(pnls), 4),
@@ -155,7 +211,38 @@ class PerformanceMetrics:
             total_fills=len(self.fills),
             total_commission=round(math.fsum(f.commission for f in self.fills), 2),
             exposure_pct=round(self._bars_exposed / n_bars * 100, 4) if n_bars else 0.0,
+            turnover=round(notional / mean_equity, 4) if mean_equity > 0 else 0.0,
+            risk_vetoes=self._vetoes,
+            cancelled_orders=self._cancelled,
         )
+
+    def symbol_stats(self) -> tuple[SymbolStats, ...]:
+        """Per-symbol breakdown, in first-seen order."""
+        last = self.last_update
+        out = []
+        for symbol, px in self.prices.items():
+            fills = [f for f in self.fills if f.symbol == symbol]
+            trades = [t for t in self.trades if t.symbol == symbol]
+            snap = next((p for p in last.positions if p.symbol == symbol), None) if last else None
+            realized = snap.realized_pnl if snap else 0.0
+            unrealized = snap.unrealized_pnl if snap else 0.0
+            commission = math.fsum(f.commission for f in fills)
+            wins = sum(1 for t in trades if t.pnl > 0)
+            out.append(
+                SymbolStats(
+                    symbol=symbol,
+                    fills=len(fills),
+                    round_trips=len(trades),
+                    win_rate_pct=round(wins / len(trades) * 100, 2) if trades else 0.0,
+                    realized_pnl=round(realized, 2),
+                    unrealized_pnl=round(unrealized, 2),
+                    commission=round(commission, 2),
+                    net_pnl=round(realized + unrealized - commission, 2),
+                    final_position=snap.quantity if snap else 0,
+                    buy_hold_return_pct=round(stats.total_return([c for _, c in px]) * 100, 4),
+                )
+            )
+        return tuple(out)
 
 
 def _finite_or_none(value: float | int) -> float | int | None:

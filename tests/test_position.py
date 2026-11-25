@@ -134,3 +134,27 @@ def test_book_is_per_symbol() -> None:
     book.add_working("O2", "MSFT", -30)
     assert book.projected("AAPL") == 100
     assert book.projected("MSFT") == -30
+
+
+def test_book_partial_fills_shrink_the_working_order() -> None:
+    from tests.factories import fill
+    from trading.events.types import Direction
+    from trading.portfolio.position import PositionBook
+
+    book = PositionBook()
+    book.add_working("O1", "AAPL", 100)
+    book.on_fill(fill(Direction.BUY, 30, order_id="O1"))
+    assert (book.filled("AAPL"), book.working("AAPL"), book.projected("AAPL")) == (30, 70, 100)
+    assert book.working_ids("AAPL") == ["O1"]
+    book.on_fill(fill(Direction.BUY, 70, order_id="O1"))
+    assert (book.working("AAPL"), book.working_ids("AAPL")) == (0, [])
+
+
+def test_book_counts_fills_for_untracked_orders() -> None:
+    from tests.factories import fill
+    from trading.events.types import Direction
+    from trading.portfolio.position import PositionBook
+
+    book = PositionBook()
+    book.on_fill(fill(Direction.SELL, 40, order_id="stop"))
+    assert book.projected("AAPL") == -40

@@ -33,7 +33,8 @@ def test_random_is_reproducible() -> None:
 
 
 def test_random_hits_every_direction() -> None:
-    assert {s.direction for s in _random_signals(300, seed=1)} == set(Direction)
+    expected = {Direction.BUY, Direction.SELL, Direction.HOLD}
+    assert {s.direction for s in _random_signals(300, seed=1)} == expected
 
 
 def test_random_strength_in_unit_interval() -> None:
@@ -69,4 +70,6 @@ def test_registry_passes_parameters() -> None:
 
 
 def test_registry_names_are_stable() -> None:
-    assert set(STRATEGIES) == {"ma_crossover", "rsi", "random"}
+    assert set(STRATEGIES) == {
+        "ma_crossover", "rsi", "random", "buy_and_hold", "momentum_rotation", "pairs",
+    }  # fmt: skip

@@ -3,39 +3,60 @@
 Every component communicates exclusively through these events. They are frozen,
 slotted, keyword-only dataclasses: cheap to create, impossible to mutate once
 published, and robust to field reordering.
+
+Lifecycle of an order::
+
+    SignalEvent ─► OrderEvent ─► ApprovedOrderEvent ─► FillEvent (one or more)
+                        │                │
+                        ▼                ├─► OrderCancelledEvent (expired / cancelled /
+                  RiskVetoEvent          │    rejected, possibly after partial fills)
+                                         ◄── CancelOrderEvent (a cancel request)
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, fields
 from datetime import datetime
 from enum import Enum
 
 
 class Direction(Enum):
+    """Trade direction, also used by signals.
+
+    ``EXIT`` is a signal-only value meaning "go flat"; orders and fills are
+    always ``BUY`` or ``SELL``.
+    """
+
     BUY = "BUY"
     SELL = "SELL"
     HOLD = "HOLD"
+    EXIT = "EXIT"
 
     @property
     def sign(self) -> int:
-        """``+1`` for BUY, ``-1`` for SELL, ``0`` for HOLD."""
+        """``+1`` for BUY, ``-1`` for SELL, ``0`` otherwise."""
         return _SIGNS[self]
 
 
-_SIGNS = {Direction.BUY: 1, Direction.SELL: -1, Direction.HOLD: 0}
+_SIGNS = {Direction.BUY: 1, Direction.SELL: -1, Direction.HOLD: 0, Direction.EXIT: 0}
 
 
 class OrderType(Enum):
-    MARKET = "MARKET"
-    LIMIT = "LIMIT"
+    MARKET = "MARKET"  # fill at the next available price
+    LIMIT = "LIMIT"  # fill at limit_price or better
+    STOP = "STOP"  # becomes a market order once stop_price trades
+
+
+class TimeInForce(Enum):
+    DAY = "DAY"  # unfilled quantity is cancelled after the first bar it could trade on
+    GTC = "GTC"  # good until cancelled
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Event:
     """Base class for every event on the bus."""
 
-    symbol: str
     timestamp: datetime
 
 
@@ -43,6 +64,7 @@ class Event:
 class MarketDataEvent(Event):
     """One OHLCV bar. ``timestamp`` is the bar's period start."""
 
+    symbol: str
     open: float
     high: float
     low: float
@@ -52,21 +74,47 @@ class MarketDataEvent(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SignalEvent(Event):
-    """A strategy's view after seeing a bar."""
+    """A strategy's view of one symbol after seeing a bar."""
 
+    symbol: str
     direction: Direction
     strength: float  # in [0, 1]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class OrderEvent(Event):
-    """An order emitted by the order manager, before risk checks."""
+    """An order request, before risk checks.
 
+    Attributes:
+        price:         Reference price (the last close) used for sizing and risk.
+        limit_price:   Required for ``LIMIT`` orders.
+        stop_price:    Required for ``STOP`` orders.
+        reduce_only:   The order may only shrink an existing position; any part
+                       that would open or increase exposure is cancelled.
+        tag:           Free-form origin label (``"signal"``, ``"stop_loss"`` …).
+    """
+
+    symbol: str
     order_id: str
     order_type: OrderType
     direction: Direction
     quantity: int
-    price: float  # reference price (last close) for MARKET orders
+    price: float
+    limit_price: float | None = None
+    stop_price: float | None = None
+    time_in_force: TimeInForce = TimeInForce.GTC
+    reduce_only: bool = False
+    tag: str = "signal"
+
+    def __post_init__(self) -> None:
+        if self.direction not in (Direction.BUY, Direction.SELL):
+            raise ValueError(f"order direction must be BUY or SELL, got {self.direction.name}")
+        if self.quantity <= 0:
+            raise ValueError(f"order quantity must be positive, got {self.quantity}")
+        if self.order_type is OrderType.LIMIT and not _positive(self.limit_price):
+            raise ValueError("LIMIT orders need a positive limit_price")
+        if self.order_type is OrderType.STOP and not _positive(self.stop_price):
+            raise ValueError("STOP orders need a positive stop_price")
 
     @property
     def signed_quantity(self) -> int:
@@ -74,32 +122,55 @@ class OrderEvent(Event):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ApprovedOrderEvent(Event):
-    """An order that passed every risk check and may be sent to execution."""
+class ApprovedOrderEvent(OrderEvent):
+    """An order that passed every risk check and may be sent to execution.
 
-    order_id: str
-    order_type: OrderType
-    direction: Direction
-    quantity: int
-    price: float
+    It carries exactly the fields of the :class:`OrderEvent` it approves. The
+    bus dispatches on exact type, so subscribers of ``OrderEvent`` never see it.
+    """
 
-    @property
-    def signed_quantity(self) -> int:
-        return self.quantity * self.direction.sign
+    @classmethod
+    def from_order(cls, order: OrderEvent) -> ApprovedOrderEvent:
+        return cls(**{f.name: getattr(order, f.name) for f in fields(OrderEvent)})
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RiskVetoEvent(Event):
     """An order the risk manager rejected."""
 
+    symbol: str
     order_id: str
     reason: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class FillEvent(Event):
-    """A completed execution. ``timestamp`` is the bar the fill happened on."""
+class CancelOrderEvent(Event):
+    """A request to cancel a working order. Confirmed by :class:`OrderCancelledEvent`."""
 
+    symbol: str
+    order_id: str
+    reason: str = ""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OrderCancelledEvent(Event):
+    """An order left the book without filling completely.
+
+    Published by execution when an order is cancelled on request, expires
+    (``DAY`` orders), loses its reduce-only basis, or is rejected by a broker.
+    """
+
+    symbol: str
+    order_id: str
+    unfilled_quantity: int
+    reason: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FillEvent(Event):
+    """A (possibly partial) execution. ``timestamp`` is the bar the fill happened on."""
+
+    symbol: str
     fill_id: str
     order_id: str
     direction: Direction
@@ -113,22 +184,60 @@ class FillEvent(Event):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class PortfolioUpdateEvent(Event):
-    """Mark-to-market portfolio snapshot, published once per bar."""
+class PositionSnapshot:
+    """One symbol's position inside a :class:`PortfolioUpdateEvent`."""
 
-    position: int  # signed shares held (positive = long)
-    avg_cost: float  # average entry price of the open position (0.0 when flat)
+    symbol: str
+    quantity: int  # signed shares (positive = long)
+    avg_cost: float  # 0.0 when flat
+    mark: float  # last close
     realized_pnl: float  # cumulative, before commissions
     unrealized_pnl: float
+
+    @property
+    def market_value(self) -> float:
+        return self.quantity * self.mark
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PortfolioUpdateEvent(Event):
+    """Mark-to-market portfolio snapshot, published once per bar (time slice)."""
+
     cash: float
-    equity: float  # cash + market value of all open positions
+    equity: float  # cash + market value of every position
+    realized_pnl: float  # cumulative across symbols, before commissions
+    unrealized_pnl: float
+    positions: tuple[PositionSnapshot, ...] = ()
+
+    @property
+    def gross_exposure(self) -> float:
+        """Sum of absolute position values."""
+        return math.fsum(abs(p.market_value) for p in self.positions)
+
+    @property
+    def net_exposure(self) -> float:
+        """Long value minus short value."""
+        return math.fsum(p.market_value for p in self.positions)
+
+    def quantity(self, symbol: str) -> int:
+        """Signed position in *symbol* (``0`` if absent)."""
+        return next((p.quantity for p in self.positions if p.symbol == symbol), 0)
+
+    @property
+    def is_flat(self) -> bool:
+        return all(p.quantity == 0 for p in self.positions)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class EndOfBarEvent(Event):
-    """Clock event published by the engine once a bar's event cascade has settled.
+    """Clock event published by the engine once a time slice's events have settled.
 
-    Components that need a consistent end-of-bar view (e.g. the portfolio's
-    mark-to-market snapshot) act on this rather than on the raw bar, so that
-    they see every fill that happened during the bar.
+    Every bar sharing ``timestamp`` has been dispatched (one per symbol that
+    traded), and so has everything those bars triggered. Components that need
+    a consistent cross-symbol view act on this: the portfolio's mark-to-market
+    snapshot and cross-sectional strategies.
     """
+
+
+def _positive(value: float | None) -> bool:
+    return value is not None and math.isfinite(value) and value > 0

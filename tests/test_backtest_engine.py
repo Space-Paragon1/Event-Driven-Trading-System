@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -19,6 +18,7 @@ from trading.events.types import (
     OrderEvent,
     PortfolioUpdateEvent,
 )
+from trading.market_data.feed import MemoryFeed, SyntheticFeed
 from trading.signal.base import Signal, Strategy
 
 
@@ -31,13 +31,13 @@ def _run(**overrides: object) -> BacktestResult:
     return BacktestEngine(_config(**overrides)).run()
 
 
-class _ListFeed:
+class _ListFeed(MemoryFeed):
     def __init__(self, bars: list[MarketDataEvent]) -> None:
-        self.symbol = bars[0].symbol if bars else "AAPL"
-        self._bars = bars
+        super().__init__(bars[0].symbol if bars else "AAPL", bars)
 
-    def __iter__(self) -> Iterator[MarketDataEvent]:
-        return iter(self._bars)
+
+def SyntheticFeedFactory(n: int) -> MemoryFeed:
+    return MemoryFeed.load(SyntheticFeed("AAPL", n_bars=n, seed=11))
 
 
 class _Scripted(Strategy):
@@ -142,7 +142,8 @@ def test_equity_identity_and_one_snapshot_per_bar(
     assert len(spy.updates) == len(spy.bars) == result.report.n_bars
     for update, b in zip(spy.updates, spy.bars, strict=True):
         assert update.timestamp == b.timestamp
-        assert update.equity == pytest.approx(update.cash + update.position * b.close, abs=1e-4)
+        expected = update.cash + update.quantity(b.symbol) * b.close
+        assert update.equity == pytest.approx(expected, abs=1e-4)
 
 
 def test_cash_reconciles_with_fills(spy: _Spy) -> None:
@@ -155,7 +156,7 @@ def test_cash_reconciles_with_fills(spy: _Spy) -> None:
 
 def test_long_only_never_goes_short(spy: _Spy) -> None:
     _run(**{"strategy.type": "random", "order_manager.allow_short": False})
-    assert min(u.position for u in spy.updates) >= 0
+    assert min(u.quantity("AAPL") for u in spy.updates) >= 0
 
 
 def test_position_limit_is_never_breached(spy: _Spy) -> None:
@@ -165,7 +166,7 @@ def test_position_limit_is_never_breached(spy: _Spy) -> None:
         "order_manager.quantity": 400,
         "risk.max_position": 300,
     })  # fmt: skip
-    assert max(abs(u.position) for u in spy.updates) <= 300
+    assert max(abs(u.quantity("AAPL")) for u in spy.updates) <= 300
 
 
 def test_report_matches_result_series() -> None:
@@ -232,6 +233,145 @@ def test_result_str_and_dict() -> None:
     assert "AAPL" in str(result)
     assert "PERFORMANCE REPORT" in str(result)
     d = result.to_dict()
-    assert d["symbol"] == "AAPL"
+    assert d["symbols"] == ["AAPL"]
     assert d["strategy"] == "ma_crossover"
     assert "sharpe_ratio" in d["metrics"]
+
+
+# --------------------------------------------------------------------------- multi-symbol
+
+
+MULTI = {"simulation.symbols": "AAA,BBB,CCC", "simulation.correlation": 0.5}
+
+
+def test_multi_symbol_equity_identity_and_one_snapshot_per_slice(spy: _Spy) -> None:
+    result = _run(**MULTI, **{"strategy.type": "random", "order_manager.allow_short": True})
+    assert result.symbols == ("AAA", "BBB", "CCC")
+    assert len(spy.updates) == result.report.n_bars == 300
+    assert len(spy.bars) == 900
+    closes = {(b.symbol, b.timestamp): b.close for b in spy.bars}
+    for u in spy.updates:
+        value = sum(p.quantity * closes[(p.symbol, u.timestamp)] for p in u.positions)
+        assert u.equity == pytest.approx(u.cash + value, abs=1e-3)
+
+
+def test_symbol_stats_add_up_to_total_pnl() -> None:
+    result = _run(**MULTI, **{"strategy.type": "random"})
+    total = sum(s.net_pnl for s in result.symbol_stats)
+    pnl = result.report.final_equity - result.report.starting_equity
+    assert total == pytest.approx(pnl, abs=0.05)
+    assert "Symbol" in str(result)
+    assert [s["symbol"] for s in result.to_dict()["by_symbol"]] == ["AAA", "BBB", "CCC"]
+
+
+def test_rotation_and_pairs_run_end_to_end() -> None:
+    rotation = _run(**MULTI, **{
+        "strategy.type": "momentum_rotation", "strategy.lookback": 20,
+        "order_manager.sizing": "percent", "order_manager.percent_equity": 30.0,
+        "risk.max_position": None,
+    })  # fmt: skip
+    assert rotation.strategy == "momentum_rotation"
+    assert rotation.report.total_fills > 0
+    pairs = _run(**{
+        "simulation.symbols": "KO,PEP", "simulation.correlation": 0.9,
+        "strategy.type": "pairs", "order_manager.allow_short": True,
+    })  # fmt: skip
+    assert {f.symbol for f in pairs.fills} == {"KO", "PEP"}
+
+
+def test_symbol_missing_from_some_slices_keeps_its_last_mark(spy: _Spy) -> None:
+    a = [bar(100.0 + i, i, symbol="A") for i in range(6)]
+    b = [bar(50.0, i, symbol="B") for i in (0, 2, 4)]
+    strategy = _Scripted({0: Direction.BUY})
+    BacktestEngine(_config(), feeds=[_ListFeed(a), _ListFeed(b)], strategy=strategy).run()
+    assert len(spy.updates) == 6
+    assert all(len(u.positions) == 2 for u in spy.updates)
+    assert spy.updates[1].positions[1].mark == 50.0  # B had no bar at slice 1
+
+
+# --------------------------------------------------------------------------- warm-up
+
+
+def test_warmup_slices_do_not_trade_or_count(spy: _Spy) -> None:
+    bars = [bar(100.0 + i, i) for i in range(10)]
+    strategy = _Scripted({1: Direction.BUY, 6: Direction.BUY})
+    engine = BacktestEngine(
+        _config(), feed=_ListFeed(bars), strategy=strategy, warmup_until=bars[4].timestamp
+    )
+    result = engine.run()
+    assert result.report.n_bars == 6
+    assert [u.timestamp for u in spy.updates] == [b.timestamp for b in bars[4:]]
+    assert [o.timestamp for o in spy.orders] == [bars[6].timestamp]  # the warm-up BUY is ignored
+    assert [f.timestamp for f in spy.fills] == [bars[7].timestamp]
+
+
+def test_warmup_primes_indicators() -> None:
+    feed = SyntheticFeedFactory(300)
+    cold = BacktestEngine(_config(), feed=feed.window(start=feed.bars[150].timestamp)).run()
+    warm = BacktestEngine(_config(), feed=feed, warmup_until=feed.bars[150].timestamp).run()
+    assert warm.report.n_bars == cold.report.n_bars == 150
+    assert warm.fills
+    assert not cold.fills or warm.fills[0].timestamp <= cold.fills[0].timestamp
+
+
+def test_everything_in_warmup_raises() -> None:
+    bars = [bar(100.0, i) for i in range(3)]
+    with pytest.raises(DataError, match="no bars"):
+        BacktestEngine(_config(), feed=_ListFeed(bars), warmup_until=bar(0.0, 99).timestamp).run()
+
+
+# --------------------------------------------------------------------------- realism
+
+
+def test_stop_loss_exits_are_wired_in() -> None:
+    result = _run(**{"strategy.type": "buy_and_hold", "exits.stop_loss_pct": 3.0,
+                     "simulation.annual_volatility": 0.6})  # fmt: skip
+    assert len(result.fills) >= 2
+    assert result.fills[1].order_id.startswith("X")  # the protective stop
+
+
+def test_limit_entries_can_expire_unfilled() -> None:
+    result = _run(**{"strategy.type": "random", "order_manager.order_type": "limit",
+                     "order_manager.limit_offset_bps": 200.0})  # fmt: skip
+    assert result.report.cancelled_orders > 0
+
+
+def test_volume_cap_creates_partial_fills() -> None:
+    bars = [bar(100.0, i, volume=1_000) for i in range(5)]
+    result = BacktestEngine(
+        _config(**{"execution.max_volume_pct": 10.0, "order_manager.quantity": 250}),
+        feed=_ListFeed(bars),
+        strategy=_Scripted({0: Direction.BUY}),
+    ).run()
+    assert [f.quantity for f in result.fills] == [100, 100, 50]
+
+
+def test_percent_sizing_respects_gross_leverage_at_order_time() -> None:
+    result = _run(**MULTI, **{
+        "strategy.type": "buy_and_hold", "order_manager.sizing": "percent",
+        "order_manager.percent_equity": 60.0, "risk.max_position": None,
+        "risk.max_gross_leverage": 1.0,
+    })  # fmt: skip
+    assert result.report.risk_vetoes >= 1
+    assert len({f.symbol for f in result.fills}) == 1
+
+
+def test_feed_and_feeds_are_exclusive() -> None:
+    with pytest.raises(ValueError, match="not both"):
+        BacktestEngine(feed=_ListFeed([]), feeds=[_ListFeed([])])
+
+
+def test_build_feeds_per_source(tmp_path: Path) -> None:
+    from trading.backtest.engine import build_feeds
+    from trading.market_data.csv_loader import CSVFeed
+    from trading.market_data.yfinance_loader import YFinanceFeed
+
+    yf = build_feeds(_config(**{"simulation.data_source": "yfinance", **MULTI}))
+    assert [type(f) for f in yf] == [YFinanceFeed] * 3
+    template = str(tmp_path / "{symbol}.csv")
+    csv = build_feeds(
+        _config(**{"simulation.data_source": "csv", **MULTI, "simulation.csv_path": template})
+    )
+    assert [str(f.path) for f in csv if isinstance(f, CSVFeed)][1].endswith("BBB.csv")
+    unseeded = build_feeds(_config(**{"simulation.seed": None, **MULTI}))
+    assert len({f.market_seed for f in unseeded}) == 1  # type: ignore[attr-defined]

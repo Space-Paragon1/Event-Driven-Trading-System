@@ -16,7 +16,9 @@ from trading.events.types import (
     OrderEvent,
     OrderType,
     PortfolioUpdateEvent,
+    PositionSnapshot,
     SignalEvent,
+    TimeInForce,
 )
 
 T0 = datetime(2024, 1, 2)
@@ -84,6 +86,10 @@ def approved(
     price: float = 150.0,
     symbol: str = "AAPL",
     order_type: OrderType = OrderType.MARKET,
+    limit_price: float | None = None,
+    stop_price: float | None = None,
+    tif: TimeInForce = TimeInForce.GTC,
+    reduce_only: bool = False,
     i: int = 0,
 ) -> ApprovedOrderEvent:
     return ApprovedOrderEvent(
@@ -94,6 +100,10 @@ def approved(
         direction=direction,
         quantity=qty,
         price=price,
+        limit_price=limit_price,
+        stop_price=stop_price,
+        time_in_force=tif,
+        reduce_only=reduce_only,
     )
 
 
@@ -120,22 +130,35 @@ def fill(
 
 
 def snapshot(
-    equity: float, i: int = 0, *, position: int = 0, symbol: str = "AAPL"
+    equity: float,
+    i: int = 0,
+    *,
+    position: int = 0,
+    symbol: str = "AAPL",
+    mark: float = 100.0,
 ) -> PortfolioUpdateEvent:
+    """A snapshot whose cash makes ``equity`` consistent with *position* at *mark*."""
     return PortfolioUpdateEvent(
-        symbol=symbol,
         timestamp=ts(i),
-        position=position,
-        avg_cost=0.0,
+        cash=equity - position * mark,
+        equity=equity,
         realized_pnl=0.0,
         unrealized_pnl=0.0,
-        cash=equity,
-        equity=equity,
+        positions=(
+            PositionSnapshot(
+                symbol=symbol,
+                quantity=position,
+                avg_cost=mark if position else 0.0,
+                mark=mark,
+                realized_pnl=0.0,
+                unrealized_pnl=0.0,
+            ),
+        ),
     )
 
 
-def end_of_bar(i: int = 0, *, symbol: str = "AAPL") -> EndOfBarEvent:
-    return EndOfBarEvent(symbol=symbol, timestamp=ts(i))
+def end_of_bar(i: int = 0) -> EndOfBarEvent:
+    return EndOfBarEvent(timestamp=ts(i))
 
 
 class Capture:

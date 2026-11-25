@@ -137,3 +137,77 @@ def test_bad_yaml_and_missing_file(tmp_path: Path) -> None:
     top_level_list.write_text("- 1\n")
     with pytest.raises(ConfigError, match="mapping"):
         BacktestConfig.from_yaml(top_level_list)
+
+
+# ----------------------------------------------------------------- multi-symbol & new sections
+
+
+def test_symbols_accept_list_string_and_legacy_alias() -> None:
+    assert BacktestConfig.from_dict({"simulation": {"symbols": ["A", "B"]}}).simulation.symbols == (
+        "A", "B",
+    )  # fmt: skip
+    cfg = BacktestConfig().with_overrides({"simulation.symbols": "A, B ,C"})
+    assert cfg.simulation.symbols == ("A", "B", "C")
+    assert cfg.simulation.symbol == "A"
+    legacy = BacktestConfig.from_dict({"simulation": {"symbol": "MSFT"}})
+    assert legacy.simulation.symbols == ("MSFT",)
+    assert BacktestConfig().with_overrides({"simulation.symbol": "TSLA"}).simulation.symbols == (
+        "TSLA",
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("section", "match"),
+    [
+        ({"symbols": []}, "at least one symbol"),
+        ({"symbols": ["A", ""]}, "empty strings"),
+        ({"symbols": ["A", "A"]}, "duplicate"),
+        ({"symbols": [1, 2]}, "list of strings"),
+        ({"symbols": "A", "symbol": "B"}, "not both"),
+        ({"correlation": 1.0}, "correlation"),
+        ({"data_source": "csv", "csv_path": "x.csv", "symbols": ["A", "B"]}, "{symbol}"),
+    ],
+)
+def test_invalid_simulation_symbols(section: dict[str, object], match: str) -> None:
+    with pytest.raises(ConfigError, match=match):
+        BacktestConfig.from_dict({"simulation": section})
+
+
+def test_csv_path_template_is_expanded() -> None:
+    sim = BacktestConfig.from_dict(
+        {"simulation": {"data_source": "csv", "csv_path": "d/{symbol}.csv", "symbols": "A,B"}}
+    ).simulation
+    assert sim.csv_path_for("B") == "d/B.csv"
+
+
+@pytest.mark.parametrize(
+    ("data", "match"),
+    [
+        ({"strategy": {"type": "pairs"}, "simulation": {"symbols": "A,B,C"}}, "exactly 2"),
+        ({"strategy": {"type": "pairs"}, "simulation": {"symbols": "A,B"}}, "allow_short"),
+        ({"strategy": {"type": "momentum_rotation"}}, "at least 2"),
+        ({"strategy": {"type": "momentum_rotation", "top_k": 0}}, "top_k"),
+        ({"strategy": {"type": "pairs", "exit_z": 3.0}}, "exit_z"),
+        ({"order_manager": {"sizing": "kelly"}}, "sizing"),
+        ({"order_manager": {"order_type": "stop"}}, "order_type"),
+        ({"order_manager": {"time_in_force": "ioc"}}, "time_in_force"),
+        ({"order_manager": {"percent_equity": 0}}, "percent_equity"),
+        ({"execution": {"max_volume_pct": 0}}, "max_volume_pct"),
+        ({"risk": {"max_gross_leverage": 0}}, "max_gross_leverage"),
+        ({"risk": {"max_drawdown_pct": 0}}, "max_drawdown_pct"),
+        ({"exits": {"stop_loss_pct": 5, "stop_loss_atr": 2}}, "not both"),
+        ({"exits": {"take_profit_pct": 100}}, "take_profit_pct"),
+    ],
+)
+def test_new_sections_validate(data: dict[str, object], match: str) -> None:
+    with pytest.raises(ConfigError, match=match):
+        BacktestConfig.from_dict(data)
+
+
+def test_optional_limits_accept_null() -> None:
+    cfg = BacktestConfig.from_dict(
+        {"risk": {"max_position": None, "max_drawdown_pct": None, "max_gross_leverage": None}}
+    )
+    assert cfg.risk.max_position is None
+    assert not cfg.exits.enabled
+    assert BacktestConfig.from_dict({"exits": {"take_profit_pct": 5}}).exits.enabled

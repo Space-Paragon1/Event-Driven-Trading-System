@@ -38,7 +38,9 @@ def test_config_file_and_overrides(tmp_path: Path, capsys: pytest.CaptureFixture
     cfg.write_text("simulation:\n  symbol: MSFT\n  n_bars: 50\nstrategy:\n  type: random\n")
     assert main(["--config", str(cfg), "--no-db", "--json", "--symbol", "NVDA", "-q"]) == EXIT_OK
     data = json.loads(capsys.readouterr().out)
-    assert (data["symbol"], data["strategy"], data["metrics"]["n_bars"]) == ("NVDA", "random", 50)
+    assert (data["symbols"], data["strategy"], data["metrics"]["n_bars"]) == (
+        ["NVDA"], "random", 50,
+    )  # fmt: skip
 
 
 def test_csv_flag_implies_csv_source(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

@@ -8,7 +8,7 @@
 # Unknown keys are rejected with a "did you mean" hint, so typos fail loudly.
 
 simulation:
-  symbol: AAPL
+  symbols: [AAPL]              # one or more tickers, traded as one portfolio
   data_source: synthetic       # synthetic | csv | yfinance
   seed: 42                     # synthetic prices and the random strategy
 
@@ -17,34 +17,60 @@ simulation:
   start_price: 150.0
   annual_drift: 0.08
   annual_volatility: 0.25
+  correlation: 0.0             # shared market factor across symbols, in [0, 1)
 
   # yfinance (pip install 'event-driven-trading-system[data]')
   start: "2024-01-01"
   end: "2024-12-31"            # exclusive
   interval: 1d                 # 1d | 1wk | 1mo | 1h | ...
 
-  # csv: columns date,open,high,low,close,volume in ascending date order
+  # csv: columns date,open,high,low,close,volume in ascending date order.
+  # With several symbols use a template, e.g. data/{symbol}.csv
   csv_path: null
 
 strategy:
-  type: ma_crossover           # ma_crossover | rsi | random
+  type: ma_crossover           # ma_crossover | rsi | random | buy_and_hold
+                               # | momentum_rotation | pairs
   fast_period: 5               # ma_crossover
   slow_period: 20              # ma_crossover
   period: 14                   # rsi (Wilder smoothing)
   overbought: 70.0             # rsi
   oversold: 30.0               # rsi
+  lookback: 60                 # momentum_rotation, pairs
+  top_k: 1                     # momentum_rotation: symbols held
+  rebalance_every: 21          # momentum_rotation: bars between rebalances
+  entry_z: 2.0                 # pairs: spread z-score that opens a trade
+  exit_z: 0.5                  # pairs: z-score that closes it
 
 order_manager:
-  quantity: 100                # target position size, in shares
   allow_short: false           # false: SELL exits to flat; true: SELL goes short
+  sizing: fixed                # fixed | percent | atr
+  quantity: 100                # fixed: shares per position
+  percent_equity: 10.0         # percent: position value as % of equity
+  risk_pct: 1.0                # atr: % of equity lost if price moves atr_multiple ATRs
+  atr_period: 14               # atr
+  atr_multiple: 2.0            # atr
+  order_type: market           # market | limit (for orders that add exposure)
+  limit_offset_bps: 0.0        # limit: price this far better than the last close
+  time_in_force: day           # day | gtc (limit orders)
 
 execution:
   slippage_bps: 1.0            # adverse: buys pay more, sells receive less
   commission_per_share: 0.01
+  commission_min: 0.0          # minimum commission per fill
+  max_volume_pct: null         # cap fills at this % of each bar's volume
 
-risk:
+risk:                          # null disables a limit
   max_position: 500            # max absolute shares per symbol
+  max_position_pct: null       # max position value per symbol, % of equity
+  max_gross_leverage: 2.0      # max gross exposure / equity
   max_drawdown_pct: 10.0       # block new exposure beyond this drawdown from peak
+
+exits:                         # protective orders kept on every open position
+  stop_loss_pct: null          # stop this % beyond the entry price
+  stop_loss_atr: null          # ...or this many ATRs beyond it
+  take_profit_pct: null        # take profit this % in the position's favour
+  atr_period: 14
 
 portfolio:
   starting_cash: 100000.0

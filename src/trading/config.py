@@ -19,9 +19,12 @@ from typing import Any, Union, get_args, get_origin, get_type_hints
 import yaml
 
 from trading.errors import ConfigError
-from trading.signal.registry import STRATEGIES
+from trading.order_manager.manager import SIZING_MODES
+from trading.signal.registry import EXACT_SYMBOLS, MIN_SYMBOLS, NEEDS_SHORTING, STRATEGIES
 
 DATA_SOURCES = ("synthetic", "csv", "yfinance")
+ORDER_TYPES = ("market", "limit")
+TIMES_IN_FORCE = ("day", "gtc")
 
 # Bars per year for common yfinance intervals (US equities: 252 sessions x 6.5 h).
 _PERIODS_PER_YEAR = {
@@ -43,7 +46,7 @@ _PERIODS_PER_YEAR = {
 
 @dataclass(frozen=True)
 class SimulationConfig:
-    symbol: str = "AAPL"
+    symbols: tuple[str, ...] = ("AAPL",)
     data_source: str = "synthetic"
     seed: int | None = 42
     # synthetic
@@ -51,15 +54,19 @@ class SimulationConfig:
     start_price: float = 150.0
     annual_drift: float = 0.08
     annual_volatility: float = 0.25
+    correlation: float = 0.0
     # yfinance
     start: str = "2024-01-01"
     end: str = "2024-12-31"
     interval: str = "1d"
-    # csv
+    # csv ("{symbol}" in the path is replaced by each symbol)
     csv_path: str | None = None
 
     def __post_init__(self) -> None:
-        _check(bool(self.symbol), "simulation.symbol", "must not be empty")
+        _check(bool(self.symbols), "simulation.symbols", "must list at least one symbol")
+        _check(all(self.symbols), "simulation.symbols", "symbols must not be empty strings")
+        dupes = sorted({s for s in self.symbols if self.symbols.count(s) > 1})
+        _check(not dupes, "simulation.symbols", f"duplicate symbol(s): {', '.join(dupes)}")
         _check(
             self.data_source in DATA_SOURCES,
             "simulation.data_source",
@@ -68,11 +75,28 @@ class SimulationConfig:
         _check(self.n_bars > 0, "simulation.n_bars", "must be positive")
         _check(self.start_price > 0, "simulation.start_price", "must be positive")
         _check(self.annual_volatility >= 0, "simulation.annual_volatility", "must be >= 0")
+        _check(0 <= self.correlation < 1, "simulation.correlation", "must be in [0, 1)")
         _check(
             self.data_source != "csv" or bool(self.csv_path),
             "simulation.csv_path",
             "is required when data_source is 'csv'",
         )
+        _check(
+            self.data_source != "csv"
+            or len(self.symbols) == 1
+            or "{symbol}" in (self.csv_path or ""),
+            "simulation.csv_path",
+            "must contain '{symbol}' when several symbols are configured (e.g. data/{symbol}.csv)",
+        )
+
+    @property
+    def symbol(self) -> str:
+        """The first symbol (the only one in a single-symbol run)."""
+        return self.symbols[0]
+
+    def csv_path_for(self, symbol: str) -> str:
+        assert self.csv_path is not None
+        return self.csv_path.replace("{symbol}", symbol)
 
 
 @dataclass(frozen=True)
@@ -85,6 +109,14 @@ class StrategyConfig:
     period: int = 14
     overbought: float = 70.0
     oversold: float = 30.0
+    # momentum_rotation and pairs
+    lookback: int = 60
+    # momentum_rotation
+    top_k: int = 1
+    rebalance_every: int = 21
+    # pairs
+    entry_z: float = 2.0
+    exit_z: float = 0.5
 
     def __post_init__(self) -> None:
         if self.type not in STRATEGIES:
@@ -106,35 +138,142 @@ class StrategyConfig:
                 "strategy.oversold",
                 f"need 0 <= oversold < overbought <= 100 (got {self.oversold}, {self.overbought})",
             )
+        if self.type == "momentum_rotation":
+            _check(self.lookback >= 1, "strategy.lookback", "must be >= 1")
+            _check(self.top_k >= 1, "strategy.top_k", "must be >= 1")
+            _check(self.rebalance_every >= 1, "strategy.rebalance_every", "must be >= 1")
+        if self.type == "pairs":
+            _check(self.lookback >= 3, "strategy.lookback", "must be >= 3")
+            _check(
+                0 <= self.exit_z < self.entry_z,
+                "strategy.exit_z",
+                f"need 0 <= exit_z < entry_z (got {self.exit_z}, {self.entry_z})",
+            )
 
 
 @dataclass(frozen=True)
 class OrderManagerConfig:
-    quantity: int = 100
     allow_short: bool = False
+    sizing: str = "fixed"  # fixed | percent | atr
+    quantity: int = 100  # fixed
+    percent_equity: float = 10.0  # percent
+    risk_pct: float = 1.0  # atr
+    atr_period: int = 14  # atr
+    atr_multiple: float = 2.0  # atr
+    order_type: str = "market"  # market | limit (for orders that add exposure)
+    limit_offset_bps: float = 0.0
+    time_in_force: str = "day"  # day | gtc (limit orders)
 
     def __post_init__(self) -> None:
         _check(self.quantity > 0, "order_manager.quantity", "must be positive")
+        _check(
+            self.sizing in SIZING_MODES,
+            "order_manager.sizing",
+            f"must be one of {', '.join(SIZING_MODES)} (got {self.sizing!r})",
+        )
+        _check(
+            0 < self.percent_equity <= 1000,
+            "order_manager.percent_equity",
+            "must be in (0, 1000]",
+        )
+        _check(0 < self.risk_pct <= 100, "order_manager.risk_pct", "must be in (0, 100]")
+        _check(self.atr_period >= 1, "order_manager.atr_period", "must be >= 1")
+        _check(self.atr_multiple > 0, "order_manager.atr_multiple", "must be positive")
+        _check(
+            self.order_type in ORDER_TYPES,
+            "order_manager.order_type",
+            f"must be one of {', '.join(ORDER_TYPES)} (got {self.order_type!r})",
+        )
+        _check(self.limit_offset_bps >= 0, "order_manager.limit_offset_bps", "must be >= 0")
+        _check(
+            self.time_in_force in TIMES_IN_FORCE,
+            "order_manager.time_in_force",
+            f"must be one of {', '.join(TIMES_IN_FORCE)} (got {self.time_in_force!r})",
+        )
 
 
 @dataclass(frozen=True)
 class ExecutionConfig:
     slippage_bps: float = 1.0
     commission_per_share: float = 0.01
+    commission_min: float = 0.0
+    max_volume_pct: float | None = None  # None = no participation cap
 
     def __post_init__(self) -> None:
         _check(self.slippage_bps >= 0, "execution.slippage_bps", "must be >= 0")
         _check(self.commission_per_share >= 0, "execution.commission_per_share", "must be >= 0")
+        _check(self.commission_min >= 0, "execution.commission_min", "must be >= 0")
+        _check(
+            self.max_volume_pct is None or 0 < self.max_volume_pct <= 100,
+            "execution.max_volume_pct",
+            "must be in (0, 100]",
+        )
 
 
 @dataclass(frozen=True)
 class RiskConfig:
-    max_position: int = 500
-    max_drawdown_pct: float = 10.0
+    max_position: int | None = 500  # shares per symbol
+    max_position_pct: float | None = None  # position value, % of equity
+    max_gross_leverage: float | None = 2.0  # gross exposure / equity
+    max_drawdown_pct: float | None = 10.0
 
     def __post_init__(self) -> None:
-        _check(self.max_position > 0, "risk.max_position", "must be positive")
-        _check(0 < self.max_drawdown_pct <= 100, "risk.max_drawdown_pct", "must be in (0, 100]")
+        _check(
+            self.max_position is None or self.max_position > 0,
+            "risk.max_position",
+            "must be positive",
+        )
+        _check(
+            self.max_position_pct is None or self.max_position_pct > 0,
+            "risk.max_position_pct",
+            "must be positive",
+        )
+        _check(
+            self.max_gross_leverage is None or self.max_gross_leverage > 0,
+            "risk.max_gross_leverage",
+            "must be positive",
+        )
+        _check(
+            self.max_drawdown_pct is None or 0 < self.max_drawdown_pct <= 100,
+            "risk.max_drawdown_pct",
+            "must be in (0, 100]",
+        )
+
+
+@dataclass(frozen=True)
+class ExitsConfig:
+    stop_loss_pct: float | None = None
+    stop_loss_atr: float | None = None  # alternative: stop distance in ATRs
+    take_profit_pct: float | None = None
+    atr_period: int = 14
+
+    def __post_init__(self) -> None:
+        _check(
+            self.stop_loss_pct is None or 0 < self.stop_loss_pct < 100,
+            "exits.stop_loss_pct",
+            "must be in (0, 100)",
+        )
+        _check(
+            self.take_profit_pct is None or 0 < self.take_profit_pct < 100,
+            "exits.take_profit_pct",
+            "must be in (0, 100)",
+        )
+        _check(
+            self.stop_loss_atr is None or self.stop_loss_atr > 0,
+            "exits.stop_loss_atr",
+            "must be positive",
+        )
+        _check(
+            self.stop_loss_pct is None or self.stop_loss_atr is None,
+            "exits.stop_loss_atr",
+            "set stop_loss_pct or stop_loss_atr, not both",
+        )
+        _check(self.atr_period >= 1, "exits.atr_period", "must be >= 1")
+
+    @property
+    def enabled(self) -> bool:
+        levels = (self.stop_loss_pct, self.stop_loss_atr, self.take_profit_pct)
+        return any(v is not None for v in levels)
 
 
 @dataclass(frozen=True)
@@ -177,10 +316,29 @@ class BacktestConfig:
     order_manager: OrderManagerConfig = field(default_factory=OrderManagerConfig)
     execution: ExecutionConfig = field(default_factory=ExecutionConfig)
     risk: RiskConfig = field(default_factory=RiskConfig)
+    exits: ExitsConfig = field(default_factory=ExitsConfig)
     portfolio: PortfolioConfig = field(default_factory=PortfolioConfig)
     metrics: MetricsConfig = field(default_factory=MetricsConfig)
     persistence: PersistenceConfig = field(default_factory=PersistenceConfig)
     visualization: VisualizationConfig = field(default_factory=VisualizationConfig)
+
+    def __post_init__(self) -> None:
+        kind, n = self.strategy.type, len(self.simulation.symbols)
+        if kind in EXACT_SYMBOLS and n != EXACT_SYMBOLS[kind]:
+            raise ConfigError(
+                f"strategy.type: {kind!r} needs exactly {EXACT_SYMBOLS[kind]} symbols "
+                f"in simulation.symbols (got {n})"
+            )
+        if kind in MIN_SYMBOLS and n < MIN_SYMBOLS[kind]:
+            raise ConfigError(
+                f"strategy.type: {kind!r} needs at least {MIN_SYMBOLS[kind]} symbols "
+                f"in simulation.symbols (got {n})"
+            )
+        if kind in NEEDS_SHORTING and not self.order_manager.allow_short:
+            raise ConfigError(
+                f"strategy.type: {kind!r} trades both long and short; "
+                "set order_manager.allow_short: true"
+            )
 
     # ------------------------------------------------------------------
 
@@ -226,6 +384,7 @@ class BacktestConfig:
             section, _, key = dotted.partition(".")
             if section not in nested or not key:
                 raise ConfigError(f"invalid override key {dotted!r}")
+            key = _ALIASES.get(dotted, key)
             nested[section][key] = value
         return BacktestConfig.from_dict(nested)
 
@@ -255,6 +414,8 @@ def _suggest(name: str, options: Any) -> str:
 
 # Keys renamed since earlier versions, so old config files get a precise hint.
 _RENAMED = {"simulation.n_ticks": "n_bars"}
+# Old keys still accepted as aliases.
+_ALIASES = {"simulation.symbol": "symbols"}
 
 
 def _reject_unknown(data: dict[str, Any], known: Any, prefix: str) -> None:
@@ -273,19 +434,37 @@ def _build_section(section_cls: type[Any], value: Any, name: str) -> Any:
         raise ConfigError(f"{name}: expected a mapping, got {type(value).__name__}")
     hints = get_type_hints(section_cls)
     known = {f.name for f in fields(section_cls)}
+    value = dict(value)
+    for dotted, new in _ALIASES.items():
+        section, _, old = dotted.partition(".")
+        if section == name and old in value:
+            if new in value:
+                raise ConfigError(f"set {name}.{new} or its alias {dotted}, not both")
+            value[new] = value.pop(old)
     _reject_unknown(value, known, prefix=f"{name}.")
     kwargs = {key: _coerce(raw, hints[key], f"{name}.{key}") for key, raw in value.items()}
     return section_cls(**kwargs)
 
 
 def _coerce(value: Any, annotation: Any, where: str) -> Any:
-    """Validate *value* against a simple annotation (str/int/float/bool, optionally ``| None``)."""
+    """Validate *value* against a simple annotation.
+
+    Supported: ``str``, ``int``, ``float``, ``bool`` and ``tuple[str, ...]``
+    (from a list or a comma-separated string), each optionally ``| None``.
+    """
     origin = get_origin(annotation)
     if origin is Union or origin is types.UnionType:
         args = [a for a in get_args(annotation) if a is not type(None)]
         if value is None:
             return None
         annotation = args[0]
+        origin = get_origin(annotation)
+
+    if origin is tuple:
+        items = [v.strip() for v in value.split(",")] if isinstance(value, str) else value
+        if isinstance(items, (list, tuple)) and all(isinstance(v, str) for v in items):
+            return tuple(items)
+        raise ConfigError(f"{where}: expected a list of strings, got {value!r}")
 
     if annotation is bool:
         if isinstance(value, bool):

@@ -19,6 +19,7 @@ _GREY = "#94a3b8"
 _GREEN = "#16a34a"
 _RED = "#dc2626"
 _INK = "#0f172a"
+_PALETTE = ("#0f172a", "#7c3aed", "#0891b2", "#ea580c", "#db2777", "#65a30d", "#ca8a04")
 
 
 def plot_backtest(
@@ -30,7 +31,9 @@ def plot_backtest(
     """Render a three-panel chart of *result*.
 
     - **Price** with BUY (▲) and SELL (▼) fills marked where they executed.
-    - **Equity** against a buy-and-hold benchmark scaled to the same capital.
+      With several symbols, each series is rebased to 100 at its first bar.
+    - **Equity** against an equal-weight buy-and-hold benchmark of the same
+      capital, held from the first bar.
     - **Drawdown** from the running equity peak.
 
     Args:
@@ -63,33 +66,44 @@ def plot_backtest(
     fig.subplots_adjust(hspace=0.06, left=0.08, right=0.97, top=0.9, bottom=0.07)
 
     # --- Price + executions ---------------------------------------------------
-    px_t = [t for t, _ in result.prices]
-    px = [p for _, p in result.prices]
-    ax_px.plot(px_t, px, color=_INK, linewidth=1.1, label=f"{result.symbol} close")
+    multi = len(result.prices) > 1
+    scales: dict[str, float] = {}
+    for i, (symbol, series) in enumerate(result.prices.items()):
+        if not series:
+            continue
+        scales[symbol] = 100.0 / series[0][1] if multi and series[0][1] else 1.0
+        ax_px.plot(
+            [t for t, _ in series],
+            [p * scales[symbol] for _, p in series],
+            color=_PALETTE[i % len(_PALETTE)] if multi else _INK,
+            linewidth=1.1,
+            label=symbol if multi else f"{symbol} close",
+        )
     for direction, marker, color in ((Direction.BUY, "^", _GREEN), (Direction.SELL, "v", _RED)):
-        fills = [f for f in result.fills if f.direction is direction]
+        fills = [f for f in result.fills if f.direction is direction and f.symbol in scales]
         ax_px.scatter(
             [f.timestamp for f in fills],
-            [f.fill_price for f in fills],
+            [f.fill_price * scales[f.symbol] for f in fills],
             marker=marker,
-            s=46,
+            s=30 if multi else 46,
             color=color,
             edgecolors="white",
             linewidths=0.6,
             zorder=3,
             label=f"{direction.name.title()} fill",
         )
-    ax_px.set_ylabel("Price")
+    ax_px.set_ylabel("Price" if not multi else "Price (rebased to 100)")
     ax_px.legend(loc="best", fontsize=9, framealpha=0.9, edgecolor="none", ncol=3)
 
     # --- Equity vs benchmark -------------------------------------------------
     eq_t = [t for t, _ in result.equity_curve]
     eq = [e for _, e in result.equity_curve]
     start = result.report.starting_equity
-    benchmark = [start * p / px[0] for p in px] if px and px[0] else []
+    benchmark = _equal_weight_benchmark(result, start)
     ax_eq.plot(eq_t, eq, color=_BLUE, linewidth=1.6, label="Strategy")
     if benchmark:
-        ax_eq.plot(px_t, benchmark, color=_GREY, linewidth=1.1, label="Buy & hold")
+        label = "Buy & hold" if not multi else "Equal-weight buy & hold"
+        ax_eq.plot(eq_t, benchmark, color=_GREY, linewidth=1.1, label=label)
     ax_eq.axhline(start, color=_GREY, linestyle=":", linewidth=0.8)
     ax_eq.fill_between(eq_t, eq, start, where=[e >= start for e in eq], color=_GREEN, alpha=0.08)
     ax_eq.fill_between(eq_t, eq, start, where=[e < start for e in eq], color=_RED, alpha=0.10)
@@ -114,7 +128,7 @@ def plot_backtest(
 
     r = result.report
     fig.suptitle(
-        f"{result.symbol} · {result.strategy}",
+        f"{result.label} · {result.strategy}",
         x=0.08,
         y=0.975,
         ha="left",
@@ -139,3 +153,29 @@ def plot_backtest(
 
         plt.show()
     return fig
+
+
+def _equal_weight_benchmark(result: BacktestResult, capital: float) -> list[float]:
+    """Equity of splitting *capital* equally across symbols at their first close.
+
+    Evaluated at each equity timestamp, carrying the last close forward for a
+    symbol with no bar at that time (and holding cash until its first bar).
+    """
+    if not result.prices or not result.equity_curve:
+        return []
+    share = capital / len(result.prices)
+    cursors = dict.fromkeys(result.prices, 0)
+    last: dict[str, float] = {}
+    out = []
+    for t, _ in result.equity_curve:
+        value = 0.0
+        for symbol, series in result.prices.items():
+            i = cursors[symbol]
+            while i < len(series) and series[i][0] <= t:
+                last[symbol] = series[i][1]
+                i += 1
+            cursors[symbol] = i
+            first = series[0][1] if series else 0.0
+            value += share * last[symbol] / first if symbol in last and first else share
+        out.append(value)
+    return out

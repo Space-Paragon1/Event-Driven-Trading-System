@@ -122,3 +122,43 @@ def test_handler_exceptions_propagate() -> None:
     bus.publish(Foo(1))
     with pytest.raises(RuntimeError, match="handler failed"):
         bus.run()
+
+
+# --------------------------------------------------------------------------- event validation
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"direction": "HOLD"}, "BUY or SELL"),
+        ({"quantity": 0}, "positive"),
+        ({"order_type": "LIMIT"}, "limit_price"),
+        ({"order_type": "STOP", "stop_price": -1.0}, "stop_price"),
+    ],
+)
+def test_orders_validate_themselves(kwargs: dict[str, object], match: str) -> None:
+    from tests.factories import ts
+    from trading.events.types import Direction, OrderEvent, OrderType
+
+    fields: dict[str, object] = {
+        "symbol": "AAPL", "timestamp": ts(), "order_id": "O1", "order_type": OrderType.MARKET,
+        "direction": Direction.BUY, "quantity": 1, "price": 1.0,
+    }  # fmt: skip
+    if "direction" in kwargs:
+        kwargs["direction"] = Direction[str(kwargs["direction"])]
+    if "order_type" in kwargs:
+        kwargs["order_type"] = OrderType[str(kwargs["order_type"])]
+    with pytest.raises(ValueError, match=match):
+        OrderEvent(**{**fields, **kwargs})  # type: ignore[arg-type]
+
+
+def test_approved_order_copies_every_field() -> None:
+    from tests.factories import order
+    from trading.events.types import ApprovedOrderEvent
+
+    o = order()
+    a = ApprovedOrderEvent.from_order(o)
+    assert type(a) is ApprovedOrderEvent
+    assert (a.order_id, a.quantity, a.tag, a.time_in_force) == (
+        o.order_id, o.quantity, o.tag, o.time_in_force,
+    )  # fmt: skip

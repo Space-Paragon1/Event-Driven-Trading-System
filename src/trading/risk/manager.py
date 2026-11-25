@@ -2,52 +2,81 @@
 
 from __future__ import annotations
 
+import math
+
 from trading.bus.event_bus import EventBus
 from trading.events.types import (
     ApprovedOrderEvent,
+    CancelOrderEvent,
     FillEvent,
+    OrderCancelledEvent,
     OrderEvent,
     PortfolioUpdateEvent,
     RiskVetoEvent,
 )
+from trading.market_data.state import MarketState
 from trading.portfolio.position import PositionBook
 
 
 class RiskManager:
     """Approves or vetoes every :class:`OrderEvent`.
 
-    Only :class:`ApprovedOrderEvent` reaches the execution simulator, so this
-    is the single choke point for pre-trade risk.
+    Only :class:`ApprovedOrderEvent` reaches execution, so this is the single
+    choke point for pre-trade risk. Reduce-only orders (protective stops and
+    take-profits) are always approved: they can only shrink exposure.
 
-    Checks, in order. Both apply only to orders that *increase* absolute
-    exposure, so a strategy can always reduce or close a position:
+    The checks below apply only to orders that *increase* absolute exposure
+    in their symbol, so a strategy can always reduce or close a position.
+    Each limit can be disabled with ``None``. In order:
 
-    1. **Position limit.** The projected position (filled + approved-but-unfilled
-       + this order) must satisfy ``|position| <= max_position``.
-    2. **Drawdown circuit breaker.** Once equity has fallen more than
+    1. **Position limit.** ``|projected position| <= max_position`` shares,
+       where the projection includes approved orders that have not filled.
+    2. **Position value.** ``|position| × price <= max_position_pct`` % of equity.
+    3. **Gross leverage.** Gross exposure across every symbol, after the
+       order, must stay within ``max_gross_leverage × equity``.
+    4. **Drawdown circuit breaker.** Once equity has fallen more than
        ``max_drawdown_pct`` below its running peak, new exposure is refused.
        It re-arms only if equity climbs back within the limit, which an open
        position can do but a flat book cannot. In practice it acts as a kill
        switch for the rest of the run.
 
+    Equity always comes from the latest portfolio snapshot, so no check ever
+    uses the price of the bar the order will trade on.
+
     Args:
-        max_position:     Maximum absolute shares per symbol.
-        max_drawdown_pct: Maximum drawdown from peak equity, in percent.
-        starting_equity:  Initial peak equity.
+        max_position:       Maximum absolute shares per symbol.
+        max_drawdown_pct:   Maximum drawdown from peak equity, in percent.
+        starting_equity:    Initial (and peak) equity.
+        max_position_pct:   Maximum position value per symbol, % of equity.
+        max_gross_leverage: Maximum gross exposure as a multiple of equity.
+        market:             Shared :class:`MarketState` for marks. If omitted the
+                            manager owns one.
     """
 
     def __init__(
         self,
-        max_position: int = 500,
-        max_drawdown_pct: float = 10.0,
+        max_position: int | None = 500,
+        max_drawdown_pct: float | None = 10.0,
         starting_equity: float = 100_000.0,
+        *,
+        max_position_pct: float | None = None,
+        max_gross_leverage: float | None = None,
+        market: MarketState | None = None,
     ) -> None:
-        if max_position <= 0:
+        if max_position is not None and max_position <= 0:
             raise ValueError(f"max_position must be positive, got {max_position}")
-        if not 0.0 < max_drawdown_pct <= 100.0:
+        if max_drawdown_pct is not None and not 0.0 < max_drawdown_pct <= 100.0:
             raise ValueError(f"max_drawdown_pct must be in (0, 100], got {max_drawdown_pct}")
+        if max_position_pct is not None and max_position_pct <= 0:
+            raise ValueError(f"max_position_pct must be positive, got {max_position_pct}")
+        if max_gross_leverage is not None and max_gross_leverage <= 0:
+            raise ValueError(f"max_gross_leverage must be positive, got {max_gross_leverage}")
         self.max_position = max_position
         self.max_drawdown_pct = max_drawdown_pct
+        self.max_position_pct = max_position_pct
+        self.max_gross_leverage = max_gross_leverage
+        self._owns_market = market is None
+        self.market = market if market is not None else MarketState()
         self._bus: EventBus | None = None
         self._book = PositionBook()
         self._peak_equity = starting_equity
@@ -55,8 +84,12 @@ class RiskManager:
 
     def register(self, bus: EventBus) -> None:
         self._bus = bus
+        if self._owns_market:
+            self.market.register(bus)
         bus.subscribe(OrderEvent, self._on_order)
         bus.subscribe(FillEvent, self._book.on_fill)
+        bus.subscribe(CancelOrderEvent, self._on_order_gone)
+        bus.subscribe(OrderCancelledEvent, self._on_order_gone)
         bus.subscribe(PortfolioUpdateEvent, self._on_portfolio_update)
 
     @property
@@ -66,26 +99,57 @@ class RiskManager:
             return 0.0
         return max(0.0, (self._peak_equity - self._equity) / self._peak_equity * 100.0)
 
+    def gross_exposure(self, overrides: dict[str, int] | None = None) -> float:
+        """Projected gross exposure, optionally with some positions replaced."""
+        overrides = overrides or {}
+        symbols = set(self.market.symbols) | set(overrides)
+        return math.fsum(
+            abs(overrides.get(sym, self._book.projected(sym))) * self._mark(sym) for sym in symbols
+        )
+
     # ------------------------------------------------------------------
+
+    def _mark(self, symbol: str, fallback: float = 0.0) -> float:
+        return self.market.last_close(symbol) or fallback
 
     def _on_portfolio_update(self, event: PortfolioUpdateEvent) -> None:
         self._equity = event.equity
         self._peak_equity = max(self._peak_equity, event.equity)
 
+    def _on_order_gone(self, event: CancelOrderEvent | OrderCancelledEvent) -> None:
+        self._book.cancel(event.order_id)
+
+    def check(self, order: OrderEvent) -> str | None:
+        """Return why *order* breaches a limit, or ``None`` if it may proceed."""
+        if order.reduce_only:
+            return None
+        current = self._book.projected(order.symbol)
+        new = current + order.signed_quantity
+        if abs(new) <= abs(current):
+            return None
+
+        price = self._mark(order.symbol, order.price)
+        equity = self._equity
+        if self.max_position is not None and abs(new) > self.max_position:
+            return f"position limit: |{new}| > {self.max_position}"
+        if self.max_position_pct is not None:
+            pct = abs(new) * price / equity * 100.0 if equity > 0 else math.inf
+            if pct > self.max_position_pct:
+                return f"position value: {pct:.1f}% of equity > {self.max_position_pct:g}%"
+        if self.max_gross_leverage is not None:
+            gross = self.gross_exposure({order.symbol: new})
+            leverage = gross / equity if equity > 0 else math.inf
+            if leverage > self.max_gross_leverage:
+                return f"gross leverage: {leverage:.2f}x > {self.max_gross_leverage:g}x"
+        if self.max_drawdown_pct is not None and self.drawdown_pct > self.max_drawdown_pct:
+            return f"drawdown breaker: {self.drawdown_pct:.2f}% > {self.max_drawdown_pct:g}%"
+        return None
+
     def _on_order(self, event: OrderEvent) -> None:
         if self._bus is None:
             raise RuntimeError("RiskManager.register() must be called before use")
 
-        current = self._book.projected(event.symbol)
-        new = current + event.signed_quantity
-        increases_exposure = abs(new) > abs(current)
-
-        reason: str | None = None
-        if increases_exposure and abs(new) > self.max_position:
-            reason = f"position limit: |{new}| > {self.max_position}"
-        elif increases_exposure and self.drawdown_pct > self.max_drawdown_pct:
-            reason = f"drawdown breaker: {self.drawdown_pct:.2f}% > {self.max_drawdown_pct:g}%"
-
+        reason = self.check(event)
         if reason is not None:
             self._bus.publish(
                 RiskVetoEvent(
@@ -97,15 +161,6 @@ class RiskManager:
             )
             return
 
-        self._book.add_working(event.order_id, event.symbol, event.signed_quantity)
-        self._bus.publish(
-            ApprovedOrderEvent(
-                symbol=event.symbol,
-                timestamp=event.timestamp,
-                order_id=event.order_id,
-                order_type=event.order_type,
-                direction=event.direction,
-                quantity=event.quantity,
-                price=event.price,
-            )
-        )
+        if not event.reduce_only:
+            self._book.add_working(event.order_id, event.symbol, event.signed_quantity)
+        self._bus.publish(ApprovedOrderEvent.from_order(event))

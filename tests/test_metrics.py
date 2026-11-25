@@ -95,3 +95,60 @@ def test_str_contains_key_metrics() -> None:
 def test_invalid_periods_per_year() -> None:
     with pytest.raises(ValueError, match="periods_per_year"):
         PerformanceMetrics(periods_per_year=0)
+
+
+def test_benchmark_is_equal_weight_across_symbols() -> None:
+    r = _report(
+        bar(100.0, 0, symbol="AAA"), bar(50.0, 0, symbol="BBB"),
+        bar(110.0, 1, symbol="AAA"), bar(40.0, 1, symbol="BBB"),
+    )  # fmt: skip
+    assert r.benchmark_return_pct == pytest.approx((10.0 - 20.0) / 2)
+
+
+def test_turnover_vetoes_and_cancellations_are_counted() -> None:
+    from tests.factories import ts
+    from trading.events.types import OrderCancelledEvent, RiskVetoEvent
+
+    r = _report(
+        snapshot(START, 0),
+        fill(Direction.BUY, 100, 500.0, i=0),
+        fill(Direction.SELL, 100, 500.0, i=1),
+        RiskVetoEvent(symbol="AAPL", timestamp=ts(), order_id="O9", reason="x"),
+        OrderCancelledEvent(
+            symbol="AAPL", timestamp=ts(), order_id="O8", unfilled_quantity=5, reason="y"
+        ),
+        snapshot(START, 1),
+    )
+    assert r.turnover == pytest.approx(100_000 / START)
+    assert (r.risk_vetoes, r.cancelled_orders) == (1, 1)
+
+
+def test_symbol_stats_break_down_pnl() -> None:
+    bus = EventBus()
+    m = PerformanceMetrics(starting_equity=START)
+    m.register(bus)
+    from trading.portfolio.tracker import PortfolioTracker
+
+    PortfolioTracker(START).register(bus)
+    from tests.factories import end_of_bar
+
+    publish_all(
+        bus,
+        bar(10.0, 0, symbol="AAA"), bar(20.0, 0, symbol="BBB"),
+        fill(Direction.BUY, 100, 10.0, commission=1.0, symbol="AAA", order_id="a1"),
+        end_of_bar(0),
+        bar(12.0, 1, symbol="AAA"), bar(20.0, 1, symbol="BBB"),
+        fill(Direction.SELL, 100, 12.0, commission=1.0, symbol="AAA", i=1, order_id="a2"),
+        end_of_bar(1),
+    )  # fmt: skip
+    stats = {s.symbol: s for s in m.symbol_stats()}
+    assert stats["AAA"].net_pnl == pytest.approx(198.0)
+    assert (stats["AAA"].round_trips, stats["AAA"].win_rate_pct) == (1, 100.0)
+    assert stats["AAA"].buy_hold_return_pct == pytest.approx(20.0)
+    assert stats["BBB"].fills == 0
+    assert stats["BBB"].to_dict()["symbol"] == "BBB"
+
+
+def test_report_round_trips_through_dict() -> None:
+    r = _report(snapshot(101_000.0, 0), snapshot(102_000.0, 1))
+    assert PerformanceReport.from_dict(r.to_dict()) == r

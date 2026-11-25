@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from trading.signal.indicators import RSI, SMA
+from trading.signal.indicators import ATR, RSI, SMA, RollingStats
 
 
 def test_sma_warmup_then_values() -> None:
@@ -50,3 +50,24 @@ def test_rsi_bounded() -> None:
 def test_rsi_rejects_bad_period() -> None:
     with pytest.raises(ValueError, match="period"):
         RSI(1)
+
+
+def test_atr_wilder_smoothing() -> None:
+    atr = ATR(period=2)
+    assert atr.update(11.0, 9.0, 10.0) is None  # TR 2
+    assert atr.update(12.0, 10.0, 11.0) == pytest.approx(2.0)  # TR 2 -> seed mean 2
+    # Gap: TR = max(2, |15-11|, |13-11|) = 4 -> (2*1 + 4) / 2
+    assert atr.update(15.0, 13.0, 14.0) == pytest.approx(3.0)
+    assert atr.value == pytest.approx(3.0)
+
+
+def test_rolling_stats() -> None:
+    rs = RollingStats(3)
+    assert rs.update(1.0) is None
+    assert rs.update(2.0) is None
+    mean, std = rs.update(3.0)  # type: ignore[misc]
+    assert (mean, std) == (pytest.approx(2.0), pytest.approx(1.0))
+    with pytest.raises(ValueError, match="period"):
+        RollingStats(1)
+    with pytest.raises(ValueError, match="period"):
+        ATR(0)
