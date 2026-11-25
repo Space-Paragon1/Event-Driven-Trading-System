@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import difflib
 import types
+from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from datetime import date
 from pathlib import Path
@@ -372,14 +373,18 @@ class BacktestConfig:
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
 
-    def with_overrides(self, overrides: dict[str, Any]) -> BacktestConfig:
+    def with_overrides(
+        self, overrides: Mapping[str, Any], *, skip_none: bool = True
+    ) -> BacktestConfig:
         """Return a copy with dotted-key overrides applied, e.g. ``{"strategy.type": "rsi"}``.
 
-        ``None`` values are ignored so callers can pass optional CLI arguments directly.
+        By default ``None`` values are ignored so callers can pass optional CLI
+        arguments directly. With ``skip_none=False`` they are applied, which
+        disables optional limits such as ``risk.max_position``.
         """
         nested = self.to_dict()
         for dotted, value in overrides.items():
-            if value is None:
+            if value is None and skip_none:
                 continue
             section, _, key = dotted.partition(".")
             if section not in nested or not key:
