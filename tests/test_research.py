@@ -292,7 +292,10 @@ def test_walk_forward(config: BacktestConfig, feeds: list[MemoryFeed]) -> None:
     assert not data["anchored"]
     assert len(data["folds"]) == 3
     assert data["folds"][0]["test_metrics"]["n_bars"] == 80
-    assert "test window" in wf.table()
+    table = wf.table().splitlines()
+    assert "test window" in table[0]
+    assert table[0].endswith(f"IS {wf.metric}  OOS {wf.metric}")  # metric names in full
+    assert {len(line) for line in table} == {len(table[0])}  # columns line up
 
 
 def test_walk_forward_anchored_parallel(config: BacktestConfig, feeds: list[MemoryFeed]) -> None:

@@ -69,8 +69,10 @@ class WalkForwardResult:
     def table(self) -> str:
         keys = list(self.grid)
         short = [k.partition(".")[2] or k for k in keys]
+        is_label, oos_label = f"IS {self.metric}", f"OOS {self.metric}"
+        w_is, w_oos = max(13, len(is_label)), max(14, len(oos_label))
         head = f"{'fold':>4}  {'test window':<23}  " + "  ".join(f"{s:>12}" for s in short)
-        head += f"  {'IS ' + self.metric[:9]:>13}  {'OOS ' + self.metric[:9]:>14}"
+        head += f"  {is_label:>{w_is}}  {oos_label:>{w_oos}}"
         lines = [head, "-" * len(head)]
         for f in self.folds:
             window = f"{f.test_start:%Y-%m-%d}..{f.test_end:%Y-%m-%d}"
@@ -78,8 +80,8 @@ class WalkForwardResult:
             cells = "  ".join(f"{_fmt(params.get(k, '-')):>12}" for k in keys)
             lines.append(
                 f"{f.index:>4}  {window:<23}  {cells}  "
-                f"{_fmt_num(_value(f.train_report, self.metric)):>13}  "
-                f"{_fmt_num(_value(f.test_report, self.metric)):>14}"
+                f"{_fmt_num(_value(f.train_report, self.metric)):>{w_is}}  "
+                f"{_fmt_num(_value(f.test_report, self.metric)):>{w_oos}}"
             )
         return "\n".join(lines)
 
