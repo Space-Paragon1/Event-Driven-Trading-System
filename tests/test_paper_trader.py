@@ -261,11 +261,11 @@ def test_ctrl_c_ends_the_session_cleanly(caplog: pytest.LogCaptureFixture) -> No
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [
-        ({"timeframe": "2Min"}, "unknown timeframe '2Min'"),
-        ({"warmup_bars": -1}, "warmup_bars"),
+        ({"timeframe": "2Min"}, r"paper\.timeframe: must be one of 1Min.*'2Min'"),
+        ({"warmup_bars": -1}, r"paper\.warmup_bars"),
         ({"max_iterations": 0}, "max_iterations"),
-        ({"settle_seconds": -1.0}, "settle_seconds"),
-        ({"poll_seconds": 0.0}, "poll_seconds"),
+        ({"settle_seconds": -1.0}, r"paper\.settle_seconds"),
+        ({"poll_seconds": 0.0}, r"paper\.poll_seconds"),
     ],
 )
 def test_invalid_settings_are_rejected(kwargs: dict[str, Any], message: str) -> None:
@@ -282,6 +282,25 @@ def test_defaults_follow_the_timeframe() -> None:
     assert PaperTrader(explicit, FakeBroker(), timeframe="1Min").config.periods_per_year == 100.0
     assert len(minute.run_id) == 12
     assert minute.symbols == ("AAPL",)
+
+
+def test_settings_come_from_the_paper_config_section() -> None:
+    config = _config(
+        **{
+            "paper.timeframe": "5Min",
+            "paper.warmup_bars": 7,
+            "paper.poll_seconds": 3.0,
+            "paper.settle_seconds": 1.0,
+        }
+    )
+    trader = PaperTrader(config, FakeBroker())
+    assert (trader.timeframe, trader.warmup_bars, trader.poll_seconds) == ("5Min", 7, 3.0)
+    assert trader.settle.total_seconds() == 1.0
+    assert trader.config.metrics.periods_per_year == 252 * 78
+    # Keyword arguments override the section, and the trader's config records the result.
+    override = PaperTrader(config, FakeBroker(), timeframe="1Hour", warmup_bars=2)
+    assert (override.config.paper.timeframe, override.config.paper.warmup_bars) == ("1Hour", 2)
+    assert override.config.paper.poll_seconds == 3.0
 
 
 def test_result_summary() -> None:

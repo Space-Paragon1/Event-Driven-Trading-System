@@ -13,7 +13,7 @@ import difflib
 import types
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Union, get_args, get_origin, get_type_hints
 
@@ -26,6 +26,26 @@ from trading.signal.registry import EXACT_SYMBOLS, MIN_SYMBOLS, NEEDS_SHORTING, 
 DATA_SOURCES = ("synthetic", "csv", "yfinance")
 ORDER_TYPES = ("market", "limit")
 TIMES_IN_FORCE = ("day", "gtc")
+DATA_FEEDS = ("iex", "sip")  # Alpaca market data: iex is free, sip needs a subscription
+
+# Alpaca bar sizes for paper trading.
+TIMEFRAMES: dict[str, timedelta] = {
+    "1Min": timedelta(minutes=1),
+    "5Min": timedelta(minutes=5),
+    "15Min": timedelta(minutes=15),
+    "30Min": timedelta(minutes=30),
+    "1Hour": timedelta(hours=1),
+    "1Day": timedelta(days=1),
+}
+# Bars per year for each timeframe in regular US trading hours.
+TIMEFRAME_PERIODS_PER_YEAR: dict[str, float] = {
+    "1Min": 252 * 390,
+    "5Min": 252 * 78,
+    "15Min": 252 * 26,
+    "30Min": 252 * 13,
+    "1Hour": 252 * 7,
+    "1Day": 252,
+}
 
 # Bars per year for common yfinance intervals (US equities: 252 sessions x 6.5 h).
 _PERIODS_PER_YEAR = {
@@ -311,6 +331,41 @@ class VisualizationConfig:
 
 
 @dataclass(frozen=True)
+class PaperConfig:
+    """Settings for ``trading paper``; backtests ignore them."""
+
+    timeframe: str = "1Day"
+    warmup_bars: int = 100
+    poll_seconds: float | None = None  # None = a quarter of a bar, between 5 and 60 s
+    settle_seconds: float = 5.0
+    feed: str = "iex"
+
+    def __post_init__(self) -> None:
+        _check(
+            self.timeframe in TIMEFRAMES,
+            "paper.timeframe",
+            f"must be one of {', '.join(TIMEFRAMES)} (got {self.timeframe!r})",
+        )
+        _check(self.warmup_bars >= 0, "paper.warmup_bars", "must be >= 0")
+        _check(
+            self.poll_seconds is None or self.poll_seconds > 0,
+            "paper.poll_seconds",
+            "must be positive",
+        )
+        _check(self.settle_seconds >= 0, "paper.settle_seconds", "must be >= 0")
+        _check(
+            self.feed in DATA_FEEDS,
+            "paper.feed",
+            f"must be one of {', '.join(DATA_FEEDS)} (got {self.feed!r})",
+        )
+
+    @property
+    def bar(self) -> timedelta:
+        """Length of one bar."""
+        return TIMEFRAMES[self.timeframe]
+
+
+@dataclass(frozen=True)
 class BacktestConfig:
     simulation: SimulationConfig = field(default_factory=SimulationConfig)
     strategy: StrategyConfig = field(default_factory=StrategyConfig)
@@ -322,6 +377,7 @@ class BacktestConfig:
     metrics: MetricsConfig = field(default_factory=MetricsConfig)
     persistence: PersistenceConfig = field(default_factory=PersistenceConfig)
     visualization: VisualizationConfig = field(default_factory=VisualizationConfig)
+    paper: PaperConfig = field(default_factory=PaperConfig)
 
     def __post_init__(self) -> None:
         kind, n = self.strategy.type, len(self.simulation.symbols)

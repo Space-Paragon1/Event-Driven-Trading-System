@@ -338,11 +338,33 @@ def test_paper_options_reach_the_trader(
     args = ["paper", "--symbols", "SPY", "--timeframe", "15Min", "--poll", "7", "--warmup", "0"]
     args += ["--iterations", "1", "--strategy", "rsi", "--quantity", "5", "--no-db", "-q"]
     assert main(args) == EXIT_OK
-    assert (seen["timeframe"], seen["poll_seconds"], seen["warmup_bars"]) == ("15Min", 7.0, 0)
     assert (seen["max_iterations"], seen["dry_run"]) == (1, False)
     config = seen["config"]
+    paper = config.paper
+    assert (paper.timeframe, paper.poll_seconds, paper.warmup_bars) == ("15Min", 7.0, 0)
     assert (config.strategy.type, config.order_manager.quantity) == ("rsi", 5)
     assert config.persistence.enabled is False
+
+
+def test_paper_reads_its_config_section(
+    paper_broker: FakeBroker, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "paper.yaml"
+    path.write_text("simulation:\n  symbols: [SPY]\npaper:\n  warmup_bars: 4\n  feed: sip\n")
+    db = tmp_path / "paper.db"
+    args = ["paper", "--config", str(path), "--iterations", "1", "--db", str(db), "--json", "-q"]
+    assert main(args) == EXIT_OK
+    data = json.loads(capsys.readouterr().out)
+    assert (data["symbols"], data["warmup_bars"]) == (["SPY"], 4)
+    assert paper_broker.feeds == ["sip"]  # type: ignore[attr-defined]
+    with closing(sqlite3.connect(db)) as conn:
+        (stored,) = conn.execute("SELECT config_json FROM runs").fetchone()
+    assert json.loads(stored)["paper"]["warmup_bars"] == 4
+
+    # Options override the file.
+    assert main([*args[:5], "--warmup", "2", "--feed", "iex", "--no-db", "--json", "-q"]) == 0
+    assert json.loads(capsys.readouterr().out)["warmup_bars"] == 2
+    assert paper_broker.feeds == ["sip", "iex"]  # type: ignore[attr-defined]
 
 
 def test_paper_without_credentials_is_a_usage_error(

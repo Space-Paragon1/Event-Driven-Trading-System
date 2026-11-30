@@ -68,6 +68,11 @@ def test_unknown_strategy_is_rejected_not_silently_random() -> None:
         ({"risk": {"max_drawdown_pct": 0}}, "risk.max_drawdown_pct"),
         ({"portfolio": {"starting_cash": 0}}, "portfolio.starting_cash"),
         ({"metrics": {"periods_per_year": 0}}, "metrics.periods_per_year"),
+        ({"paper": {"timeframe": "2Min"}}, "paper.timeframe"),
+        ({"paper": {"warmup_bars": -1}}, "paper.warmup_bars"),
+        ({"paper": {"poll_seconds": 0}}, "paper.poll_seconds"),
+        ({"paper": {"settle_seconds": -1}}, "paper.settle_seconds"),
+        ({"paper": {"feed": "nasdaq"}}, "paper.feed"),
     ],
 )
 def test_invalid_values_report_their_location(data: dict[str, object], where: str) -> None:
@@ -211,3 +216,17 @@ def test_optional_limits_accept_null() -> None:
     assert cfg.risk.max_position is None
     assert not cfg.exits.enabled
     assert BacktestConfig.from_dict({"exits": {"take_profit_pct": 5}}).exits.enabled
+
+
+def test_paper_section_from_yaml(tmp_path: Path) -> None:
+    path = tmp_path / "paper.yaml"
+    path.write_text("paper:\n  timeframe: 15Min\n  warmup_bars: 50\n  feed: sip\n")
+    paper = BacktestConfig.from_yaml(path).paper
+    assert (paper.timeframe, paper.warmup_bars, paper.feed) == ("15Min", 50, "sip")
+    assert paper.bar.total_seconds() == 15 * 60
+    assert (paper.poll_seconds, paper.settle_seconds) == (None, 5.0)
+
+
+def test_paper_typo_gets_a_suggestion() -> None:
+    with pytest.raises(ConfigError, match=r"paper\.warmup.*did you mean 'warmup_bars'"):
+        BacktestConfig.from_dict({"paper": {"warmup": 10}})

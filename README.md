@@ -426,6 +426,18 @@ trading paper --config my.yaml --timeframe 15Min --warmup 200
 The client only talks to Alpaca's paper endpoint. There is no way to point it at a
 live-money account.
 
+Session settings live in the config file's `paper` section, so a deployed trader is
+described by one file. Options override it:
+
+```yaml
+paper:
+  timeframe: 15Min       # 1Min | 5Min | 15Min | 30Min | 1Hour | 1Day (--timeframe)
+  warmup_bars: 200       # --warmup
+  poll_seconds: null     # null = a quarter of a bar, between 5 and 60 s (--poll)
+  settle_seconds: 5.0    # wait after a bar ends before treating it as complete
+  feed: iex              # iex (free) | sip (subscription) (--feed)
+```
+
 A session runs in four steps:
 
 1. **Pre-flight.** The paper account must be active and hold no positions or open orders in
@@ -468,6 +480,7 @@ exits:         { stop_loss_pct: null, take_profit_pct: null }
 portfolio:     { starting_cash: 100000.0 }
 metrics:       { periods_per_year: null, risk_free_rate: 0.0 }  # null = infer from interval
 persistence:   { enabled: true, db_path: trading.db }
+paper:         { timeframe: 1Day, warmup_bars: 100, poll_seconds: null, feed: iex }
 ```
 
 The config is validated: unknown keys, wrong types and inconsistent values are rejected

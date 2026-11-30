@@ -86,3 +86,10 @@ persistence:
 visualization:
   enabled: false
   save_path: equity_curve.png  # null opens an interactive window instead
+
+paper:                         # trading paper (backtests ignore this section)
+  timeframe: 1Day              # 1Min | 5Min | 15Min | 30Min | 1Hour | 1Day
+  warmup_bars: 100             # completed bars replayed to warm up indicators
+  poll_seconds: null           # null = a quarter of a bar, between 5 and 60 s
+  settle_seconds: 5.0          # wait after a bar ends before treating it as complete
+  feed: iex                    # Alpaca market data: iex (free) | sip (subscription)

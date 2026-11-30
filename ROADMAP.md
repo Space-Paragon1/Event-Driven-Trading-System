@@ -117,7 +117,7 @@ each release phase brings the README and changelog up to date with everything be
 
 ## Phase 6: Paper trading as a service (0.4.0)
 
-- [ ] `paper` section in the config file (timeframe, warm-up, polling, data feed)
+- [x] `paper` section in the config file (timeframe, warm-up, polling, data feed)
 - [ ] Start each strategy in its current position: carry the last warm-up signal into
       trading, in backtests and paper trading alike (today buy-and-hold never enters after
       a warm-up)

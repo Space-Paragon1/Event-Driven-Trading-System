@@ -24,9 +24,8 @@ from typing import Any
 
 from trading import __version__
 from trading.backtest.engine import BacktestEngine, BacktestResult
-from trading.config import DATA_SOURCES, BacktestConfig
+from trading.config import DATA_FEEDS, DATA_SOURCES, TIMEFRAMES, BacktestConfig
 from trading.errors import ConfigError, TradingError
-from trading.live.alpaca import TIMEFRAMES
 from trading.order_manager.manager import SIZING_MODES
 from trading.signal.registry import STRATEGIES
 
@@ -129,6 +128,9 @@ The strategy trades a virtual account of portfolio.starting_cash, starting flat.
 replayed during warm-up only prime indicators, so the first trade waits for the first
 signal after the start. Stop with Ctrl-C: open orders are cancelled, positions are kept.
 
+The options below override the config file's paper section (timeframe, warmup_bars,
+poll_seconds, settle_seconds, feed).
+
 examples:
   {PROG} paper --symbols SPY --strategy ma_crossover --dry-run
   {PROG} paper --config my.yaml --timeframe 15Min --warmup 200
@@ -151,14 +153,14 @@ def _paper_parser() -> argparse.ArgumentParser:
     _add_trading(p)
 
     live = p.add_argument_group("paper trading")
-    live.add_argument("--timeframe", choices=list(TIMEFRAMES), default="1Day",
+    live.add_argument("--timeframe", choices=list(TIMEFRAMES),
                       help="bar size (default: 1Day)")  # fmt: skip
-    live.add_argument("--warmup", type=int, default=100, metavar="BARS",
+    live.add_argument("--warmup", type=int, metavar="BARS",
                       help="bars replayed to warm up indicators (default: 100)")  # fmt: skip
     live.add_argument("--poll", type=float, metavar="SECONDS",
                       help="seconds between loops (default: a quarter bar, 5-60)")  # fmt: skip
-    live.add_argument("--feed", choices=("iex", "sip"), default="iex",
-                      help="Alpaca market data feed: iex (free) or sip (paid)")  # fmt: skip
+    live.add_argument("--feed", choices=DATA_FEEDS,
+                      help="market data feed: iex (free, default) or sip (paid)")  # fmt: skip
     live.add_argument("--dry-run", action="store_true",
                       help="simulate fills on live bars; send nothing to the broker")  # fmt: skip
     live.add_argument("--iterations", type=int, metavar="N",
@@ -347,17 +349,16 @@ def _cmd_paper(args: argparse.Namespace) -> int:
     from trading.live.alpaca import AlpacaClient
     from trading.live.trader import PaperTrader
 
-    config = config_from_args(args)
-    broker = AlpacaClient.from_env(data_feed=args.feed)
-    result = PaperTrader(
-        config,
-        broker,
-        timeframe=args.timeframe,
-        warmup_bars=args.warmup,
-        poll_seconds=args.poll,
-        dry_run=args.dry_run,
-        max_iterations=args.iterations,
-    ).run()
+    config = config_from_args(args).with_overrides(
+        {
+            "paper.timeframe": args.timeframe,
+            "paper.warmup_bars": args.warmup,
+            "paper.poll_seconds": args.poll,
+            "paper.feed": args.feed,
+        }
+    )
+    broker = AlpacaClient.from_env(data_feed=config.paper.feed)
+    result = PaperTrader(config, broker, dry_run=args.dry_run, max_iterations=args.iterations).run()
     print(json.dumps(result.to_dict(), indent=2) if args.json else result)
     return EXIT_OK
 

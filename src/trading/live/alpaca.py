@@ -23,10 +23,11 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 from trading import __version__
+from trading.config import DATA_FEEDS, TIMEFRAMES
 from trading.errors import BrokerError, ConfigError
 from trading.events.types import MarketDataEvent
 
@@ -37,23 +38,6 @@ DATA_URL = "https://data.alpaca.markets"
 KEY_ENV = "APCA_API_KEY_ID"
 SECRET_ENV = "APCA_API_SECRET_KEY"
 
-TIMEFRAMES: dict[str, timedelta] = {
-    "1Min": timedelta(minutes=1),
-    "5Min": timedelta(minutes=5),
-    "15Min": timedelta(minutes=15),
-    "30Min": timedelta(minutes=30),
-    "1Hour": timedelta(hours=1),
-    "1Day": timedelta(days=1),
-}
-# Bars per year in regular US trading hours, for annualising metrics.
-PERIODS_PER_YEAR: dict[str, float] = {
-    "1Min": 252 * 390,
-    "5Min": 252 * 78,
-    "15Min": 252 * 26,
-    "30Min": 252 * 13,
-    "1Hour": 252 * 7,
-    "1Day": 252,
-}
 # Statuses after which an order never changes again.
 TERMINAL_STATUSES = frozenset({"filled", "canceled", "expired", "rejected", "replaced"})
 _RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
@@ -185,8 +169,9 @@ class AlpacaClient:
         sleep: Callable[[float], None] = time.sleep,
         page_limit: int = 10_000,
     ) -> None:
-        if data_feed not in ("iex", "sip"):
-            raise ConfigError(f"data_feed must be 'iex' or 'sip', got {data_feed!r}")
+        if data_feed not in DATA_FEEDS:
+            choices = ", ".join(DATA_FEEDS)
+            raise ConfigError(f"data_feed must be one of {choices}, got {data_feed!r}")
         self._credentials = credentials
         self._transport = transport or urllib_transport
         self.data_feed = data_feed

@@ -12,10 +12,10 @@ from typing import Any, Protocol
 
 from trading.backtest.engine import build_components, build_market_state, build_simulator
 from trading.bus.event_bus import Component, EventBus
-from trading.config import BacktestConfig
+from trading.config import TIMEFRAME_PERIODS_PER_YEAR, BacktestConfig
 from trading.errors import BrokerError, ConfigError, TradingError
 from trading.events.types import EndOfBarEvent, MarketDataEvent
-from trading.live.alpaca import PERIODS_PER_YEAR, TIMEFRAMES, Account, BrokerOrder, BrokerPosition
+from trading.live.alpaca import Account, BrokerOrder, BrokerPosition
 from trading.live.execution import Broker, BrokerExecution
 from trading.market_data.feed import MemoryFeed, merge_feeds
 from trading.metrics.calculator import PerformanceMetrics, PerformanceReport
@@ -112,14 +112,18 @@ class PaperTrader:
     simulator, and nothing is sent to the broker.
 
     Args:
-        config:         Strategy, sizing, exits, risk and persistence settings.
-                        ``simulation.symbols`` are the symbols to trade; the
-                        rest of ``simulation`` is ignored.
+        config:         Strategy, sizing, exits, risk, persistence and ``paper``
+                        settings. ``simulation.symbols`` are the symbols to
+                        trade; the rest of ``simulation`` is ignored.
         broker:         Alpaca client (or a compatible fake).
-        timeframe:      Bar size: ``1Min``, ``5Min``, ``15Min``, ``30Min``, ``1Hour`` or ``1Day``.
-        warmup_bars:    Completed bars replayed before trading.
-        poll_seconds:   Delay between loops (default: a quarter of a bar, 5–60 s).
-        settle_seconds: Wait after a bar's end before treating it as complete.
+        timeframe:      Overrides ``paper.timeframe``: ``1Min``, ``5Min``,
+                        ``15Min``, ``30Min``, ``1Hour`` or ``1Day``.
+        warmup_bars:    Overrides ``paper.warmup_bars``, the completed bars
+                        replayed before trading.
+        poll_seconds:   Overrides ``paper.poll_seconds``, the delay between
+                        loops (default: a quarter of a bar, 5–60 s).
+        settle_seconds: Overrides ``paper.settle_seconds``, the wait after a
+                        bar's end before treating it as complete.
         dry_run:        Simulate fills instead of sending orders.
         max_iterations: Stop after this many loops (default: run until interrupted).
         clock:          Current time, timezone-aware (injectable for tests).
@@ -133,10 +137,10 @@ class PaperTrader:
         config: BacktestConfig,
         broker: PaperBroker,
         *,
-        timeframe: str = "1Day",
-        warmup_bars: int = 100,
+        timeframe: str | None = None,
+        warmup_bars: int | None = None,
         poll_seconds: float | None = None,
-        settle_seconds: float = 5.0,
+        settle_seconds: float | None = None,
         dry_run: bool = False,
         max_iterations: int | None = None,
         clock: Callable[[], datetime] | None = None,
@@ -144,30 +148,29 @@ class PaperTrader:
         strategy: AnyStrategy | None = None,
         run_id: str | None = None,
     ) -> None:
-        if timeframe not in TIMEFRAMES:
-            raise ConfigError(
-                f"unknown timeframe {timeframe!r} (choose from {', '.join(TIMEFRAMES)})"
-            )
-        if warmup_bars < 0:
-            raise ConfigError(f"warmup_bars must be >= 0, got {warmup_bars}")
         if max_iterations is not None and max_iterations < 1:
             raise ConfigError(f"max_iterations must be >= 1, got {max_iterations}")
-        if settle_seconds < 0:
-            raise ConfigError(f"settle_seconds must be >= 0, got {settle_seconds}")
-        self.timeframe = timeframe
-        self.bar = TIMEFRAMES[timeframe]
+        config = config.with_overrides(
+            {
+                "paper.timeframe": timeframe,
+                "paper.warmup_bars": warmup_bars,
+                "paper.poll_seconds": poll_seconds,
+                "paper.settle_seconds": settle_seconds,
+            }
+        )
+        paper = config.paper
         if config.metrics.periods_per_year is None:
             config = config.with_overrides(
-                {"metrics.periods_per_year": PERIODS_PER_YEAR[timeframe]}
+                {"metrics.periods_per_year": TIMEFRAME_PERIODS_PER_YEAR[paper.timeframe]}
             )
         self.config = config
         self.broker = broker
-        self.warmup_bars = warmup_bars
+        self.timeframe = paper.timeframe
+        self.bar = paper.bar
+        self.warmup_bars = paper.warmup_bars
         default_poll = max(5.0, min(60.0, self.bar.total_seconds() / 4))
-        self.poll_seconds = default_poll if poll_seconds is None else poll_seconds
-        if self.poll_seconds <= 0:
-            raise ConfigError(f"poll_seconds must be positive, got {self.poll_seconds}")
-        self.settle = timedelta(seconds=settle_seconds)
+        self.poll_seconds = paper.poll_seconds or default_poll
+        self.settle = timedelta(seconds=paper.settle_seconds)
         self.dry_run = dry_run
         self.max_iterations = max_iterations
         self._clock = clock or (lambda: datetime.now(UTC))

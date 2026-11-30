@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- A `paper` config section (`timeframe`, `warmup_bars`, `poll_seconds`, `settle_seconds`,
+  `feed`), so a paper-trading session is described by one file. The `paper` command's
+  options override it, and each stored session records the settings it ran with.
+
 ## [0.3.0] - 2026-11-29
 
 Portfolios, realistic orders, research tools and paper trading. Backtests that use only
@@ -125,6 +133,7 @@ are not comparable with this version.
   MA-crossover, RSI and random strategies, order manager, risk manager, execution
   simulator, portfolio tracker, metrics, SQLite persistence and an equity chart.
 
+[Unreleased]: https://github.com/Space-Paragon1/Event-Driven-Trading-System/compare/v0.3.0...HEAD
 [0.3.0]: https://github.com/Space-Paragon1/Event-Driven-Trading-System/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Space-Paragon1/Event-Driven-Trading-System/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Space-Paragon1/Event-Driven-Trading-System/releases/tag/v0.1.0
