@@ -459,6 +459,9 @@ How orders reach the broker:
 - Each order carries a client order ID, so a retried request never places it twice.
 - One order per symbol is in flight at a time. A waiting order is resized for fills that
   arrived meanwhile, and never grows past what risk approved.
+- If a cancelled order fills further before the cancel takes effect, the order manager
+  orders the difference back to the target once its replacement has finished, through the
+  usual risk checks.
 - Stop-losses and take-profits are checked against each completed bar and sent as market
   orders once crossed, because Alpaca won't rest both against one position.
 - With daily bars, a bar completes at midnight New York time and Alpaca queues the market

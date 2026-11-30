@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import math
+from datetime import datetime
 
 from trading.bus.event_bus import EventBus
 from trading.events.types import (
@@ -19,6 +21,8 @@ from trading.events.types import (
 )
 from trading.market_data.state import MarketState
 from trading.portfolio.position import PositionBook
+
+log = logging.getLogger(__name__)
 
 SIZING_MODES = ("fixed", "percent", "atr")
 
@@ -42,6 +46,14 @@ class OrderManager:
     the target, nothing happens, so repeated signals never stack exposure.
     Otherwise any of this manager's working orders for the symbol are
     cancelled and one order is sent for ``target - filled``.
+
+    **Late fills.** A broker can fill part of an order after the manager has
+    cancelled it, which moves the position away from the target the
+    replacement was sized for. Once the symbol has no working orders left,
+    the manager orders the difference back to the target, once per episode
+    (so a vetoed correction is not retried). A fill from another component,
+    such as a protective exit, ends the target instead: the position is not
+    re-entered until the next signal.
 
     **Sizing** (``size`` above):
 
@@ -114,13 +126,16 @@ class OrderManager:
         self._bus: EventBus | None = None
         self._book = PositionBook()
         self._next_id = 1
+        self._targets: dict[str, int] = {}  # symbol -> target of the last actionable signal
+        self._replaced: dict[str, int] = {}  # cancelled order_id -> signed quantity it had left
+        self._drifted: set[str] = set()  # symbols with late fills not yet corrected
 
     def register(self, bus: EventBus) -> None:
         self._bus = bus
         if self._owns_market:
             self.market.register(bus)
         bus.subscribe(SignalEvent, self._on_signal)
-        bus.subscribe(FillEvent, self._book.on_fill)
+        bus.subscribe(FillEvent, self._on_fill)
         bus.subscribe(RiskVetoEvent, self._on_order_gone)
         bus.subscribe(OrderCancelledEvent, self._on_order_gone)
         bus.subscribe(PortfolioUpdateEvent, self._on_portfolio_update)
@@ -163,30 +178,71 @@ class OrderManager:
 
     def _on_order_gone(self, event: RiskVetoEvent | OrderCancelledEvent) -> None:
         self._book.cancel(event.order_id)
+        self._replaced.pop(event.order_id, None)  # its final state is known: no more fills
+        self._correct_drift(event.symbol, event.timestamp)
+
+    def _on_fill(self, fill: FillEvent) -> None:
+        own = self._book.is_working(fill.order_id)
+        self._book.on_fill(fill)
+        if fill.order_id in self._replaced:
+            left = self._replaced[fill.order_id] - fill.signed_quantity
+            if left == 0 or (left > 0) != (self._replaced[fill.order_id] > 0):
+                del self._replaced[fill.order_id]
+            else:
+                self._replaced[fill.order_id] = left
+            self._drifted.add(fill.symbol)
+        elif not own:
+            # A protective exit or another component moved the position: the
+            # last signal's target no longer applies.
+            self._targets.pop(fill.symbol, None)
+            self._drifted.discard(fill.symbol)
+        self._correct_drift(fill.symbol, fill.timestamp)
 
     def _on_signal(self, event: SignalEvent) -> None:
-        bus = self._require_bus()
         target = self.target_for(event.direction, event.symbol)
-        if target is None or target == self._book.projected(event.symbol):
+        if target is None:
+            return
+        self._targets[event.symbol] = target
+        self._move_to(event.symbol, target, event.timestamp)
+
+    def _correct_drift(self, symbol: str, timestamp: datetime) -> None:
+        """Return a position moved by late fills to its target, once nothing else is working."""
+        if symbol not in self._drifted or self._book.working_ids(symbol):
+            return
+        self._drifted.discard(symbol)
+        target = self._targets.get(symbol)
+        filled = self._book.filled(symbol)
+        if target is not None and target != filled:
+            log.info(
+                "%s: late fills left the position at %+d; ordering back to the target %+d",
+                symbol,
+                filled,
+                target,
+            )
+            self._move_to(symbol, target, timestamp)
+
+    def _move_to(self, symbol: str, target: int, timestamp: datetime) -> None:
+        bus = self._require_bus()
+        if target == self._book.projected(symbol):
             return
 
-        for order_id in self._book.working_ids(event.symbol):
+        for order_id in self._book.working_ids(symbol):
             bus.publish(
                 CancelOrderEvent(
-                    symbol=event.symbol,
-                    timestamp=event.timestamp,
+                    symbol=symbol,
+                    timestamp=timestamp,
                     order_id=order_id,
                     reason="replaced by a new signal",
                 )
             )
-            self._book.cancel(order_id)
+            self._replaced[order_id] = self._book.cancel(order_id)
 
-        filled = self._book.filled(event.symbol)
+        filled = self._book.filled(symbol)
         delta = target - filled
         if delta == 0:
             return
 
-        ref = self.market.last_close(event.symbol) or 0.0
+        ref = self.market.last_close(symbol) or 0.0
         direction = Direction.BUY if delta > 0 else Direction.SELL
         order_type, limit_price, tif = OrderType.MARKET, None, TimeInForce.GTC
         if abs(target) > abs(filled) and self.order_type is OrderType.LIMIT and ref > 0:
@@ -197,11 +253,11 @@ class OrderManager:
 
         order_id = f"O{self._next_id:06d}"
         self._next_id += 1
-        self._book.add_working(order_id, event.symbol, delta)
+        self._book.add_working(order_id, symbol, delta)
         bus.publish(
             OrderEvent(
-                symbol=event.symbol,
-                timestamp=event.timestamp,
+                symbol=symbol,
+                timestamp=timestamp,
                 order_id=order_id,
                 order_type=order_type,
                 direction=direction,

@@ -85,8 +85,10 @@ class BrokerExecution:
 
     **One order in flight per symbol.** A new order for a symbol waits until
     the broker has finished with the previous one (filled, cancelled,
-    expired or rejected), then is resized for any fills that arrived in the
-    meantime, so a cancel-and-replace never overshoots the target position.
+    expired or rejected), then is resized for any fills that arrived since
+    the order manager sized it, so a cancel-and-replace never overshoots the
+    target position. The resized order never exceeds what risk approved;
+    the order manager orders any shortfall separately.
     This also respects broker rules that reject an order while an
     opposite-side order on the same symbol is open.
 
@@ -119,7 +121,8 @@ class BrokerExecution:
         self._bus: EventBus | None = None
         self._orders: dict[str, _Order] = {}
         self._bases: dict[str, int] = {}
-        self._positions: dict[str, int] = {}
+        self._positions: dict[str, int] = {}  # every fill received from the broker
+        self._delivered: dict[str, int] = {}  # fills the pipeline has seen on the bus
         self._next_fill = 1
 
     def register(self, bus: EventBus) -> None:
@@ -129,6 +132,7 @@ class BrokerExecution:
         bus.subscribe(ApprovedOrderEvent, self._on_approved)
         bus.subscribe(CancelOrderEvent, self._on_cancel)
         bus.subscribe(MarketDataEvent, self._on_bar)
+        bus.subscribe(FillEvent, self._on_fill)
 
     @property
     def working_orders(self) -> int:
@@ -166,14 +170,18 @@ class BrokerExecution:
     # ------------------------------------------------------------------ handlers
 
     def _on_order(self, event: OrderEvent) -> None:
-        # The order manager sized this order against the fills it had seen so far.
-        self._bases[event.order_id] = self.position(event.symbol)
+        # The order manager sized this order against the fills it had seen so
+        # far, which excludes fills received but still queued on the bus.
+        self._bases[event.order_id] = self._delivered.get(event.symbol, 0)
 
     def _on_veto(self, event: RiskVetoEvent) -> None:
         self._bases.pop(event.order_id, None)
 
+    def _on_fill(self, event: FillEvent) -> None:
+        self._delivered[event.symbol] = self._delivered.get(event.symbol, 0) + event.signed_quantity
+
     def _on_approved(self, event: ApprovedOrderEvent) -> None:
-        base = self._bases.pop(event.order_id, self.position(event.symbol))
+        base = self._bases.pop(event.order_id, self._delivered.get(event.symbol, 0))
         local = event.reduce_only and event.order_type is not OrderType.MARKET
         self._orders[event.order_id] = _Order(event, _State.LOCAL if local else _State.HELD, base)
         if not local:

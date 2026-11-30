@@ -4,12 +4,19 @@ from __future__ import annotations
 
 import pytest
 
-from tests.factories import Capture, bar, fill, publish_all, signal
+from tests.factories import Capture, bar, fill, publish_all, signal, snapshot, ts
 from trading.bus.event_bus import EventBus
-from trading.events.types import Direction, OrderEvent, OrderType, RiskVetoEvent
+from trading.events.types import (
+    CancelOrderEvent,
+    Direction,
+    OrderCancelledEvent,
+    OrderEvent,
+    OrderType,
+    RiskVetoEvent,
+)
 from trading.order_manager.manager import OrderManager
 
-BUY, SELL, HOLD = Direction.BUY, Direction.SELL, Direction.HOLD
+BUY, SELL, HOLD, EXIT = Direction.BUY, Direction.SELL, Direction.HOLD, Direction.EXIT
 
 
 def _setup(**kwargs: object) -> tuple[EventBus, Capture]:
@@ -178,6 +185,102 @@ def test_expired_order_is_dropped_from_projection() -> None:
 def test_partial_fill_keeps_the_rest_working() -> None:
     orders = _orders(signal(BUY, 0), fill(BUY, 40, order_id="O000001"), signal(BUY, 1))
     assert len(orders) == 1  # 40 filled + 60 working == target
+
+
+# --------------------------------------------------------------------------- late fills
+#
+# A broker can fill part of an order after the manager cancelled it. These
+# tests script that sequence: O000001 buys, a new signal replaces it with
+# O000002, and O000001 fills again before its cancel takes effect.
+
+
+def _gone(order_id: str, unfilled: int) -> OrderCancelledEvent:
+    return OrderCancelledEvent(
+        symbol="AAPL",
+        timestamp=ts(2),
+        order_id=order_id,
+        unfilled_quantity=unfilled,
+        reason="canceled by broker",
+    )
+
+
+def _replaced_with_late_fill(bus: EventBus, cap: Capture) -> None:
+    """Target +100 replaced by target 0 after 30 shares, then 20 late shares: position 50."""
+    publish_all(bus, signal(BUY, 0), fill(BUY, 30, order_id="O000001"), signal(EXIT, 1))
+    assert [(o.direction, o.quantity) for o in cap[OrderEvent]] == [(BUY, 100), (SELL, 30)]
+    publish_all(bus, fill(BUY, 20, order_id="O000001", i=1), _gone("O000001", 50))
+
+
+def test_late_fills_on_a_replaced_order_are_ordered_back_to_the_target() -> None:
+    bus, cap = _setup()
+    _replaced_with_late_fill(bus, cap)
+    assert len(cap[OrderEvent]) == 2  # O000002 is still working: wait for it
+    publish_all(bus, fill(SELL, 30, order_id="O000002", i=2))
+    correction = cap[OrderEvent][-1]
+    assert (correction.order_id, correction.direction, correction.quantity) == (
+        "O000003",
+        SELL,
+        20,
+    )
+
+
+def test_correction_waits_until_the_replacement_is_finished() -> None:
+    bus, cap = _setup()
+    _replaced_with_late_fill(bus, cap)
+    publish_all(bus, fill(SELL, 10, order_id="O000002", i=2))  # partly filled: still working
+    assert len(cap[OrderEvent]) == 2
+    publish_all(bus, _gone("O000002", 20))  # the rest was cancelled: position 40
+    assert [(o.direction, o.quantity) for o in cap[OrderEvent]][-1] == (SELL, 40)
+
+
+def test_a_replaced_order_that_fills_completely_late_is_corrected() -> None:
+    bus, cap = _setup()
+    publish_all(bus, signal(BUY, 0), fill(BUY, 30, order_id="O000001"), signal(EXIT, 1))
+    publish_all(bus, fill(BUY, 70, order_id="O000001", i=1))  # all of it: no cancel event
+    publish_all(bus, fill(SELL, 30, order_id="O000002", i=2))
+    assert [(o.direction, o.quantity) for o in cap[OrderEvent]][-1] == (SELL, 70)
+    publish_all(bus, fill(SELL, 70, order_id="O000003", i=2))
+    assert len(cap[OrderEvent]) == 3
+
+
+def test_a_signal_back_to_the_filled_position_only_cancels() -> None:
+    bus, cap = _setup(allow_short=True)
+    cancels = Capture(bus, CancelOrderEvent)
+    publish_all(bus, signal(BUY, 0), fill(BUY, 100, order_id="O000001"), signal(SELL, 1))
+    publish_all(bus, signal(BUY, 2))  # back to +100, which is already filled
+    assert len(cap[OrderEvent]) == 2
+    assert [c.order_id for c in cancels[CancelOrderEvent]] == ["O000002"]
+
+
+def test_a_vetoed_correction_is_not_retried() -> None:
+    bus, cap = _setup()
+    _replaced_with_late_fill(bus, cap)
+    publish_all(bus, fill(SELL, 30, order_id="O000002", i=2))
+    veto = RiskVetoEvent(symbol="AAPL", timestamp=ts(2), order_id="O000003", reason="limit")
+    publish_all(bus, veto)
+    assert len(cap[OrderEvent]) == 3
+
+
+def test_late_fills_that_land_on_the_target_need_no_correction() -> None:
+    """Late fills in the replacement's direction shrink it (broker execution) and land on target."""
+    bus, cap = _setup(sizing="percent", percent_equity=10.0)
+    publish_all(bus, bar(100.0), signal(BUY, 0), fill(BUY, 30, order_id="O000001"))
+    publish_all(bus, snapshot(200_000.0, 1, position=30), signal(BUY, 1))  # target 100 -> 200
+    assert [(o.direction, o.quantity) for o in cap[OrderEvent]] == [(BUY, 100), (BUY, 170)]
+    publish_all(bus, fill(BUY, 20, order_id="O000001", i=1), _gone("O000001", 50))
+    publish_all(bus, fill(BUY, 150, order_id="O000002", i=2), _gone("O000002", 20))
+    assert len(cap[OrderEvent]) == 2  # 30 + 20 + 150 == 200
+
+
+def test_a_protective_exit_ends_the_target() -> None:
+    """After a stop-out, late fills are not "corrected" back into the position."""
+    bus, cap = _setup(allow_short=True)
+    publish_all(bus, signal(BUY, 0), fill(BUY, 30, order_id="O000001"), signal(SELL, 1))
+    assert [(o.direction, o.quantity) for o in cap[OrderEvent]][-1] == (SELL, 130)
+    publish_all(bus, fill(BUY, 20, order_id="O000001", i=1))  # late: position 50
+    publish_all(bus, fill(SELL, 50, order_id="X000001", i=1))  # protective stop: flat
+    publish_all(bus, _gone("O000001", 50), fill(SELL, 130, order_id="O000002", i=2))
+    assert len(cap[OrderEvent]) == 2  # position -130, target -100: but the stop ended it
 
 
 @pytest.mark.parametrize(

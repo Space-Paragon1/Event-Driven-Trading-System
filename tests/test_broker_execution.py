@@ -8,15 +8,18 @@ from datetime import timedelta
 
 import pytest
 
-from tests.factories import Capture, approved, bar
+from tests.factories import Capture, approved, bar, end_of_bar
 from tests.fake_broker import NOW, FakeBroker
+from trading.backtest.engine import build_components, build_market_state
 from trading.bus.event_bus import EventBus
+from trading.config import BacktestConfig
 from trading.errors import BrokerError
 from trading.events.types import (
     ApprovedOrderEvent,
     CancelOrderEvent,
     Direction,
     FillEvent,
+    MarketDataEvent,
     OrderCancelledEvent,
     OrderEvent,
     OrderType,
@@ -24,6 +27,8 @@ from trading.events.types import (
     TimeInForce,
 )
 from trading.live.execution import BrokerExecution
+from trading.metrics.calculator import PerformanceMetrics
+from trading.signal.base import Signal, Strategy
 
 BUY, SELL = Direction.BUY, Direction.SELL
 LIMIT, STOP = OrderType.LIMIT, OrderType.STOP
@@ -407,3 +412,69 @@ def test_protective_exit_cancels_a_working_entry_order_first() -> None:
     assert broker.submitted[-1]["quantity"] == 100
     reasons = {e.order_id: e.reason for e in cap[OrderCancelledEvent]}
     assert reasons["ADD"] == "cancelled to make way for a protective exit"
+
+
+# --------------------------------------------------------------------------- with the pipeline
+
+
+class _Script(Strategy):
+    name = "script"
+
+    def __init__(self, script: dict[int, Direction]) -> None:
+        super().__init__()
+        self._script, self._i = script, -1
+
+    def on_bar(self, bar: MarketDataEvent) -> Signal:
+        self._i += 1
+        return self._script.get(self._i, Direction.HOLD), 1.0
+
+
+def test_late_fills_after_a_cancel_are_traded_back_to_the_target() -> None:
+    """Regression: shares filled while a cancel was pending left the position off target."""
+    broker = FakeBroker()
+    config = BacktestConfig().with_overrides({"persistence.enabled": False})
+    execution = BrokerExecution(broker, prefix="s1", clock=lambda: NOW)
+    market = build_market_state(config)
+    metrics = PerformanceMetrics(starting_equity=100_000.0, periods_per_year=252)
+    bus = EventBus()
+    strategy = _Script({0: BUY, 1: Direction.EXIT})
+    for component in build_components(config, strategy, execution, market=market, metrics=metrics):
+        component.register(bus)
+
+    def publish(i: int) -> None:
+        bus.publish(bar(100.0 + i, i))
+        bus.run()
+        bus.publish(end_of_bar(i))
+        bus.run()
+
+    publish(0)  # BUY: b1 buys 100
+    broker.set("b1", status="partially_filled", filled=30, avg=100.0)
+    _poll(bus, execution)
+    broker.cancel_status = "pending_cancel"
+    publish(1)  # EXIT: cancel b1, sell the 30 filled
+    broker.set("b1", status="canceled", filled=50, avg=100.0)  # 20 more before the cancel
+    _poll(bus, execution)
+    broker.set("b2", status="filled", filled=30, avg=101.0)
+    _poll(bus, execution)
+
+    sent = [(o["side"], o["quantity"]) for o in broker.submitted]
+    assert sent == [("buy", 100), ("sell", 30), ("sell", 20)]  # b3 returns to the target
+    broker.set("b3", status="filled", filled=20, avg=101.0)
+    _poll(bus, execution)
+    assert execution.position("AAPL") == 0
+
+
+def test_orders_are_sized_against_fills_the_pipeline_has_seen() -> None:
+    """A fill received but still queued when an order was sized counts as a later fill."""
+    bus, broker, execution, cap = _setup()
+    _send(bus, approved(BUY, 100, order_id="O1"))
+    broker.set("b1", status="filled", filled=100, avg=100.0)
+    # O2 was sized (target +100 from flat) before the pipeline saw O1's fill.
+    o2 = approved(BUY, 100, order_id="O2", i=1)
+    bus.publish(OrderEvent(**{f.name: getattr(o2, f.name) for f in fields(OrderEvent)}))
+    execution.poll()  # O1's fill is received now, queued behind O2's request
+    bus.publish(o2)
+    bus.run()
+    assert len(broker.submitted) == 1  # O1's fill already reached O2's target
+    assert execution.position("AAPL") == 100
+    assert [e.order_id for e in cap[OrderCancelledEvent]] == ["O2"]

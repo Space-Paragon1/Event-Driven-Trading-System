@@ -124,8 +124,11 @@ def test_book_fill_moves_working_to_filled() -> None:
 def test_book_cancel_removes_working_order() -> None:
     book = PositionBook()
     book.add_working("O1", "AAPL", -50)
-    book.cancel("O1")
+    assert book.is_working("O1")
+    assert book.cancel("O1") == -50  # the quantity it still had working
     assert book.projected("AAPL") == 0
+    assert not book.is_working("O1")
+    assert book.cancel("O1") == 0
 
 
 def test_book_is_per_symbol() -> None:

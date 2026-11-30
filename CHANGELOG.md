@@ -19,6 +19,13 @@ All notable changes to this project are documented here. The format follows
   crossover strategy sat out a trend that began during warm-up. Each symbol's last BUY,
   SELL or EXIT from the warm-up is now carried into trading, so the strategy starts in its
   current position. Walk-forward results change accordingly.
+- **Late fills on a cancelled order left a paper position off target.** If the broker filled
+  more of an order after it was cancelled and replaced, the replacement could not grow past
+  what risk had approved, so the difference stayed until the next signal. The order manager
+  now orders it back to the target once the replacement has finished, once per episode, and
+  never after a protective exit. Broker execution also sizes waiting orders against the
+  fills the pipeline had seen, not ones still queued. Backtests are unaffected: the
+  simulator cancels synchronously.
 
 ## [0.3.0] - 2026-11-29
 

@@ -77,8 +77,13 @@ class PositionBook:
     def add_working(self, order_id: str, symbol: str, signed_qty: int) -> None:
         self._working[order_id] = (symbol, signed_qty)
 
-    def cancel(self, order_id: str) -> None:
-        self._working.pop(order_id, None)
+    def cancel(self, order_id: str) -> int:
+        """Stop tracking *order_id*; return the signed quantity it still had working."""
+        _, left = self._working.pop(order_id, ("", 0))
+        return left
+
+    def is_working(self, order_id: str) -> bool:
+        return order_id in self._working
 
     def on_fill(self, fill: FillEvent) -> None:
         self._filled[fill.symbol] += fill.signed_quantity
