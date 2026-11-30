@@ -5,6 +5,7 @@ Commands::
     trading-backtest [run] [options]      one backtest (the default command)
     trading-backtest sweep ...            grid search over parameters
     trading-backtest walk-forward ...     walk-forward validation
+    trading-backtest paper ...            paper trading on live Alpaca bars
     trading-backtest runs                 list stored runs and sweeps
 """
 
@@ -23,6 +24,7 @@ from trading import __version__
 from trading.backtest.engine import BacktestEngine, BacktestResult
 from trading.config import DATA_SOURCES, BacktestConfig
 from trading.errors import ConfigError, TradingError
+from trading.live.alpaca import TIMEFRAMES
 from trading.order_manager.manager import SIZING_MODES
 from trading.signal.registry import STRATEGIES
 
@@ -32,13 +34,14 @@ EXIT_USAGE = 2
 EXIT_INTERRUPTED = 130
 
 PROG = "trading-backtest"
-COMMANDS = ("run", "sweep", "walk-forward", "runs")
+COMMANDS = ("run", "sweep", "walk-forward", "paper", "runs")
 
 _EPILOG = f"""\
 commands:
   {PROG} [run] ...        one backtest (default)
   {PROG} sweep ...        grid search, e.g. --param strategy.fast_period=5:20:5
   {PROG} walk-forward ... tune on a window, test on the next, repeat
+  {PROG} paper ...        paper-trade on live Alpaca bars
   {PROG} runs             list stored runs and sweeps
   ({PROG} COMMAND --help for details)
 
@@ -64,6 +67,8 @@ def build_parser(command: str = "run") -> argparse.ArgumentParser:
         p.add_argument("--json", action="store_true", help="print as JSON")
         _add_verbosity(p)
         return p
+    if command == "paper":
+        return _paper_parser()
 
     descriptions = {
         "run": "Run an event-driven backtest. Options override values from --config.",
@@ -111,6 +116,61 @@ def build_parser(command: str = "run") -> argparse.ArgumentParser:
             r.add_argument("--anchored", action="store_true",
                            help="grow the training window from the start, not rolling")  # fmt: skip
     _add_verbosity(p)
+    return p
+
+
+_PAPER_EPILOG = f"""\
+Credentials come from APCA_API_KEY_ID and APCA_API_SECRET_KEY (paper keys from the
+Alpaca dashboard). Only the paper endpoint is supported; real money is never at risk.
+
+The strategy trades a virtual account of portfolio.starting_cash, starting flat. Bars
+replayed during warm-up only prime indicators, so the first trade waits for the first
+signal after the start. Stop with Ctrl-C: open orders are cancelled, positions are kept.
+
+examples:
+  {PROG} paper --symbols SPY --strategy ma_crossover --dry-run
+  {PROG} paper --config my.yaml --timeframe 15Min --warmup 200
+"""
+
+
+def _paper_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog=f"{PROG} paper",
+        description=(
+            "Paper-trade the configured strategy on live Alpaca bars, sending orders to an "
+            "Alpaca paper account. Options override values from --config."
+        ),
+        epilog=_PAPER_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("--config", type=Path, metavar="PATH", help="YAML config file")
+    p.add_argument("--symbols", "--symbol", dest="symbols", metavar="SYM[,SYM...]",
+                   help="ticker(s), comma-separated")  # fmt: skip
+    _add_trading(p)
+
+    live = p.add_argument_group("paper trading")
+    live.add_argument("--timeframe", choices=list(TIMEFRAMES), default="1Day",
+                      help="bar size (default: 1Day)")  # fmt: skip
+    live.add_argument("--warmup", type=int, default=100, metavar="BARS",
+                      help="bars replayed to warm up indicators (default: 100)")  # fmt: skip
+    live.add_argument("--poll", type=float, metavar="SECONDS",
+                      help="seconds between loops (default: a quarter bar, 5-60)")  # fmt: skip
+    live.add_argument("--feed", choices=("iex", "sip"), default="iex",
+                      help="Alpaca market data feed: iex (free) or sip (paid)")  # fmt: skip
+    live.add_argument("--dry-run", action="store_true",
+                      help="simulate fills on live bars; send nothing to the broker")  # fmt: skip
+    live.add_argument("--iterations", type=int, metavar="N",
+                      help="stop after N loops (default: run until Ctrl-C)")  # fmt: skip
+
+    out = p.add_argument_group("output")
+    out.add_argument("--db", dest="db_path", metavar="PATH", help="SQLite database path")
+    out.add_argument("--no-db", action="store_true", help="do not store the session in SQLite")
+    out.add_argument("--json", action="store_true", help="print the result as JSON")
+    _add_verbosity(p)
+    # Data-source options do not apply: bars come from Alpaca.
+    p.set_defaults(
+        source=None, bars=None, seed=None, csv_path=None, start=None, end=None, interval=None
+    )
     return p
 
 
@@ -281,6 +341,25 @@ def _cmd_research(args: argparse.Namespace, command: str) -> int:
     return EXIT_OK
 
 
+def _cmd_paper(args: argparse.Namespace) -> int:
+    from trading.live.alpaca import AlpacaClient
+    from trading.live.trader import PaperTrader
+
+    config = config_from_args(args)
+    broker = AlpacaClient.from_env(data_feed=args.feed)
+    result = PaperTrader(
+        config,
+        broker,
+        timeframe=args.timeframe,
+        warmup_bars=args.warmup,
+        poll_seconds=args.poll,
+        dry_run=args.dry_run,
+        max_iterations=args.iterations,
+    ).run()
+    print(json.dumps(result.to_dict(), indent=2) if args.json else result)
+    return EXIT_OK
+
+
 def _cmd_runs(args: argparse.Namespace) -> int:
     from trading.persistence.sweeps import list_runs
 
@@ -372,6 +451,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_runs(args)
         if command == "run":
             return _cmd_run(args)
+        if command == "paper":
+            return _cmd_paper(args)
         return _cmd_research(args, command)
     except ConfigError as exc:
         parser.print_usage(sys.stderr)

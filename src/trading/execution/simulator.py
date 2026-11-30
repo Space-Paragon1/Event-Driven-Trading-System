@@ -149,7 +149,11 @@ class ExecutionSimulator:
             else math.floor(bar.volume * self.max_volume_pct / 100.0)
         )
         triggered = sorted(
-            ((phase, i, w) for i, w in enumerate(orders) if (phase := _phase(w.order, bar)) >= 0),
+            (
+                (phase, i, w)
+                for i, w in enumerate(orders)
+                if (phase := trigger_phase(w.order, bar)) >= 0
+            ),
             key=lambda t: (t[0], t[1]),
         )
         for phase, _, w in triggered:
@@ -241,7 +245,7 @@ class ExecutionSimulator:
         return self._bus
 
 
-def _phase(order: ApprovedOrderEvent, bar: MarketDataEvent) -> int:
+def trigger_phase(order: ApprovedOrderEvent, bar: MarketDataEvent) -> int:
     """When during *bar* the order becomes executable, or ``-1`` if it does not."""
     buy = order.direction is Direction.BUY
     if order.order_type is OrderType.MARKET:

@@ -23,3 +23,14 @@ class MissingDependencyError(TradingError, ImportError):
             f"{package!r} is required for this feature. "
             f"Install it with: pip install 'event-driven-trading-system[{extra}]'"
         )
+
+
+class BrokerError(TradingError):
+    """A broker API request failed or was rejected.
+
+    ``status`` is the HTTP status code, or ``None`` when no response arrived.
+    """
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status

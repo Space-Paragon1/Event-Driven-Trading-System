@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import sqlite3
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from tests.fake_broker import FakeBroker, daily_bars
 from trading import __version__
 from trading.cli import EXIT_FAILURE, EXIT_OK, EXIT_USAGE, main
 
@@ -253,3 +259,106 @@ def test_build_parser_rejects_unknown_commands() -> None:
 
     with pytest.raises(ValueError, match="unknown command"):
         build_parser("deploy")
+
+
+# --------------------------------------------------------------------------- paper
+
+
+@pytest.fixture
+def paper_broker(monkeypatch: pytest.MonkeyPatch) -> FakeBroker:
+    """Replace the Alpaca client with a fake serving ten completed daily SPY bars."""
+    from trading.live.alpaca import AlpacaClient
+
+    midnight = datetime.now(UTC).replace(hour=5, minute=0, second=0, microsecond=0)
+    broker = FakeBroker(clock=lambda: datetime.now(UTC))
+    broker.bars["SPY"] = daily_bars(
+        [400.0 + i for i in range(10)], symbol="SPY", start=midnight - timedelta(days=11)
+    )
+    feeds: list[str] = []
+    broker.feeds = feeds  # type: ignore[attr-defined]
+
+    def from_env(cls: type[AlpacaClient], **kwargs: Any) -> FakeBroker:
+        feeds.append(kwargs["data_feed"])
+        return broker
+
+    monkeypatch.setattr(AlpacaClient, "from_env", classmethod(from_env))
+    return broker
+
+
+def test_paper_command_runs_a_session(
+    paper_broker: FakeBroker, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = tmp_path / "paper.db"
+    args = ["paper", "--symbols", "SPY", "--warmup", "3", "--iterations", "1", "--feed", "sip"]
+    assert main([*args, "--db", str(db), "--json", "-q"]) == EXIT_OK
+    data = json.loads(capsys.readouterr().out)
+    assert (data["symbols"], data["timeframe"], data["dry_run"]) == (["SPY"], "1Day", False)
+    assert (data["warmup_bars"], data["bars"], data["metrics"]) == (3, 0, None)
+    assert paper_broker.feeds == ["sip"]  # type: ignore[attr-defined]
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT kind FROM runs").fetchall() == [("paper",)]
+
+
+def test_paper_dry_run_prints_a_summary(
+    paper_broker: FakeBroker, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = ["paper", "--symbol", "SPY", "--dry-run", "--warmup", "3", "--iterations", "1"]
+    assert main([*args, "--no-db", "-q"]) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "Paper session" in out
+    assert "dry run (simulated fills)" in out
+    assert paper_broker.submitted == []
+
+
+def test_paper_options_reach_the_trader(
+    paper_broker: FakeBroker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import trading.live.trader as trader_module
+
+    seen: dict[str, Any] = {}
+
+    class Recorder(trader_module.PaperTrader):
+        def __init__(self, config: Any, broker: Any, **kwargs: Any) -> None:
+            seen.update(kwargs, config=config)
+            super().__init__(config, broker, **kwargs)
+
+    monkeypatch.setattr(trader_module, "PaperTrader", Recorder)
+    args = ["paper", "--symbols", "SPY", "--timeframe", "15Min", "--poll", "7", "--warmup", "0"]
+    args += ["--iterations", "1", "--strategy", "rsi", "--quantity", "5", "--no-db", "-q"]
+    assert main(args) == EXIT_OK
+    assert (seen["timeframe"], seen["poll_seconds"], seen["warmup_bars"]) == ("15Min", 7.0, 0)
+    assert (seen["max_iterations"], seen["dry_run"]) == (1, False)
+    config = seen["config"]
+    assert (config.strategy.type, config.order_manager.quantity) == ("rsi", 5)
+    assert config.persistence.enabled is False
+
+
+def test_paper_without_credentials_is_a_usage_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("APCA_API_KEY_ID", raising=False)
+    monkeypatch.delenv("APCA_API_SECRET_KEY", raising=False)
+    assert main(["paper", "--dry-run", "--no-db"]) == EXIT_USAGE
+    assert "APCA_API_KEY_ID" in capsys.readouterr().err
+
+
+def test_paper_refusal_is_reported(
+    paper_broker: FakeBroker, capsys: pytest.CaptureFixture[str]
+) -> None:
+    paper_broker.account = dataclasses.replace(paper_broker.account, status="ACCOUNT_CLOSED")
+    assert main(["paper", "--symbols", "SPY", "--no-db", "-q"]) == EXIT_FAILURE
+    assert "cannot trade" in capsys.readouterr().err
+
+
+def test_paper_rejects_backtest_data_options(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as info:
+        main(["paper", "--bars", "100"])
+    assert info.value.code == EXIT_USAGE
+    assert "unrecognized arguments: --bars" in capsys.readouterr().err
+
+
+def test_paper_help_explains_credentials(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as info:
+        main(["paper", "--help"])
+    assert info.value.code == EXIT_OK
+    assert "APCA_API_KEY_ID" in capsys.readouterr().out

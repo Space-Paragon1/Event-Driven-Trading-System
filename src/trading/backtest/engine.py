@@ -153,61 +153,14 @@ class BacktestEngine:
         )
         strategy_name = strategy.name
 
-        om, ex, rk = cfg.order_manager, cfg.exits, cfg.risk
-        market = MarketState(atr_periods={om.atr_period, ex.atr_period})
-        execution = ExecutionSimulator(
-            slippage_bps=cfg.execution.slippage_bps,
-            commission_per_share=cfg.execution.commission_per_share,
-            commission_min=cfg.execution.commission_min,
-            max_volume_pct=cfg.execution.max_volume_pct,
-        )
+        market = build_market_state(cfg)
+        execution = build_simulator(cfg)
         metrics = PerformanceMetrics(
             starting_equity=cash,
             periods_per_year=cfg.periods_per_year,
             risk_free_rate=cfg.metrics.risk_free_rate,
         )
-        components: list[Component] = [
-            market,
-            execution,
-            PortfolioTracker(starting_cash=cash),
-            strategy,
-            OrderManager(
-                om.quantity,
-                om.allow_short,
-                sizing=om.sizing,
-                percent_equity=om.percent_equity,
-                risk_pct=om.risk_pct,
-                atr_period=om.atr_period,
-                atr_multiple=om.atr_multiple,
-                order_type=OrderType[om.order_type.upper()],
-                limit_offset_bps=om.limit_offset_bps,
-                time_in_force=TimeInForce[om.time_in_force.upper()],
-                starting_equity=cash,
-                market=market,
-            ),
-        ]
-        if ex.enabled:
-            components.append(
-                ExitManager(
-                    stop_loss_pct=ex.stop_loss_pct,
-                    take_profit_pct=ex.take_profit_pct,
-                    stop_loss_atr=ex.stop_loss_atr,
-                    atr_period=ex.atr_period,
-                    market=market,
-                )
-            )
-        components += [
-            RiskManager(
-                rk.max_position,
-                rk.max_drawdown_pct,
-                starting_equity=cash,
-                max_position_pct=rk.max_position_pct,
-                max_gross_leverage=rk.max_gross_leverage,
-                market=market,
-            ),
-            metrics,
-            EventLogger(),
-        ]
+        components = build_components(cfg, strategy, execution, market=market, metrics=metrics)
 
         warmup = EventBus()
         market.register(warmup)
@@ -259,6 +212,81 @@ class BacktestEngine:
             trades=tuple(metrics.trades),
             symbol_stats=metrics.symbol_stats(),
         )
+
+
+def build_market_state(cfg: BacktestConfig) -> MarketState:
+    """Shared last-close / ATR state sized for the configured ATR periods."""
+    return MarketState(atr_periods={cfg.order_manager.atr_period, cfg.exits.atr_period})
+
+
+def build_simulator(cfg: BacktestConfig) -> ExecutionSimulator:
+    ex = cfg.execution
+    return ExecutionSimulator(
+        slippage_bps=ex.slippage_bps,
+        commission_per_share=ex.commission_per_share,
+        commission_min=ex.commission_min,
+        max_volume_pct=ex.max_volume_pct,
+    )
+
+
+def build_components(
+    cfg: BacktestConfig,
+    strategy: AnyStrategy,
+    execution: Component,
+    *,
+    market: MarketState,
+    metrics: PerformanceMetrics,
+) -> list[Component]:
+    """The pipeline in registration order, as configured (persistence not included).
+
+    Backtests pass an :class:`ExecutionSimulator`; paper trading passes a
+    broker-backed execution component instead and keeps everything else.
+    """
+    cash = cfg.portfolio.starting_cash
+    om, ex, rk = cfg.order_manager, cfg.exits, cfg.risk
+    components: list[Component] = [
+        market,
+        execution,
+        PortfolioTracker(starting_cash=cash),
+        strategy,
+        OrderManager(
+            om.quantity,
+            om.allow_short,
+            sizing=om.sizing,
+            percent_equity=om.percent_equity,
+            risk_pct=om.risk_pct,
+            atr_period=om.atr_period,
+            atr_multiple=om.atr_multiple,
+            order_type=OrderType[om.order_type.upper()],
+            limit_offset_bps=om.limit_offset_bps,
+            time_in_force=TimeInForce[om.time_in_force.upper()],
+            starting_equity=cash,
+            market=market,
+        ),
+    ]
+    if ex.enabled:
+        components.append(
+            ExitManager(
+                stop_loss_pct=ex.stop_loss_pct,
+                take_profit_pct=ex.take_profit_pct,
+                stop_loss_atr=ex.stop_loss_atr,
+                atr_period=ex.atr_period,
+                market=market,
+            )
+        )
+    components += [
+        RiskManager(
+            rk.max_position,
+            rk.max_drawdown_pct,
+            starting_equity=cash,
+            max_position_pct=rk.max_position_pct,
+            max_gross_leverage=rk.max_gross_leverage,
+            market=market,
+        ),
+        metrics,
+        EventLogger(),
+    ]
+    return components
 
 
 def build_feeds(cfg: BacktestConfig) -> list[Feed]:

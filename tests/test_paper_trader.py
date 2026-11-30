@@ -1,0 +1,306 @@
+"""End-to-end tests for PaperTrader, with a fake broker and a clock that moves on sleep."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import sqlite3
+from contextlib import closing
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.fake_broker import DAY0, FakeBroker, FakeClock, daily_bars
+from trading.config import BacktestConfig
+from trading.errors import BrokerError, ConfigError, TradingError
+from trading.events.types import Direction, MarketDataEvent
+from trading.live.alpaca import BrokerOrder, BrokerPosition
+from trading.live.trader import PaperTrader
+from trading.signal.base import Signal, Strategy
+
+DAY = 86_400.0
+
+
+class AlwaysLong(Strategy):
+    """Wants to be long on every bar; target-position sizing trades it once."""
+
+    name = "always_long"
+
+    def on_bar(self, bar: MarketDataEvent) -> Signal:
+        return Direction.BUY, 1.0
+
+
+def _config(**overrides: Any) -> BacktestConfig:
+    return BacktestConfig().with_overrides(
+        {"simulation.symbols": ["AAPL"], "persistence.enabled": False, **overrides}
+    )
+
+
+def _world(days: float = 5.5, *symbols: str) -> tuple[FakeBroker, FakeClock]:
+    """Daily bars from DAY0, with the clock *days* later: bars 0-4 complete, bar 5 forming."""
+    clock = FakeClock(DAY0 + timedelta(days=days))
+    broker = FakeBroker(clock=clock)
+    for symbol in symbols or ("AAPL",):
+        broker.bars[symbol] = daily_bars([100.0 + i for i in range(12)], symbol=symbol)
+    return broker, clock
+
+
+def _trader(
+    broker: FakeBroker, clock: FakeClock, config: BacktestConfig | None = None, **kwargs: Any
+) -> PaperTrader:
+    kwargs.setdefault("warmup_bars", 3)
+    kwargs.setdefault("poll_seconds", DAY)
+    kwargs.setdefault("max_iterations", 4)
+    kwargs.setdefault("strategy", AlwaysLong())
+    kwargs.setdefault("sleep", clock.sleep)
+    return PaperTrader(config or _config(), broker, clock=clock, run_id="t1", **kwargs)
+
+
+def _db_rows(db: Path, sql: str) -> list[tuple[Any, ...]]:
+    with closing(sqlite3.connect(db)) as conn:
+        return conn.execute(sql).fetchall()
+
+
+# --------------------------------------------------------------------------- trading
+
+
+def test_trades_bars_that_complete_during_the_session() -> None:
+    broker, clock = _world()
+    broker.fill_price = 106.0
+    result = _trader(broker, clock).run()
+
+    assert result.warmup_bars == 3
+    assert result.bars == 3  # bars 5, 6 and 7 complete while it runs
+    (sent,) = broker.submitted  # warm-up bars never trade
+    assert (sent["client_order_id"], sent["side"], sent["quantity"]) == ("t1-O000001", "buy", 100)
+    assert result.positions == {"AAPL": 100}
+    assert result.report is not None
+    assert result.report.n_bars == 3
+    assert clock.sleeps == [DAY] * 3  # no sleep after the last loop
+
+
+def test_open_orders_are_cancelled_when_the_trader_stops() -> None:
+    broker, clock = _world()
+    result = _trader(broker, clock).run()  # the broker never fills
+    assert broker.cancelled == ["b1"]
+    assert result.positions == {"AAPL": 0}
+
+
+def test_dry_run_simulates_fills_and_sends_nothing() -> None:
+    broker, clock = _world()
+    broker.positions = [BrokerPosition("AAPL", 5, 1.0)]  # pre-flight is skipped
+    result = _trader(broker, clock, dry_run=True).run()
+    assert broker.submitted == []
+    assert result.positions == {"AAPL": 100}  # filled by the simulator at bar 6's open
+    assert "dry run (simulated fills)" in str(result)
+    assert result.to_dict()["dry_run"] is True
+
+
+def test_several_symbols_trade_as_one_portfolio() -> None:
+    broker, clock = _world(5.5, "AAPL", "MSFT")
+    config = _config(**{"simulation.symbols": ["AAPL", "MSFT"]})
+    result = _trader(broker, clock, config, dry_run=True).run()
+    assert result.symbols == ("AAPL", "MSFT")
+    assert result.bars == 3
+    assert result.positions == {"AAPL": 100, "MSFT": 100}
+
+
+def test_strategy_defaults_to_the_configured_one() -> None:
+    broker, clock = _world()
+    result = _trader(broker, clock, strategy=None, max_iterations=1).run()
+    assert result.strategy == "ma_crossover"
+
+
+def test_session_is_stored_as_a_paper_run(tmp_path: Path) -> None:
+    db = tmp_path / "paper.db"
+    broker, clock = _world()
+    broker.fill_price = 106.0
+    config = _config(**{"persistence.enabled": True, "persistence.db_path": str(db)})
+    _trader(broker, clock, config).run()
+
+    ((kind, finished, report),) = _db_rows(
+        db, "SELECT kind, finished_at, report_json FROM runs WHERE run_id = 't1'"
+    )
+    assert (kind, finished is not None) == ("paper", True)
+    assert json.loads(report)["n_bars"] == 3
+    assert _db_rows(db, "SELECT quantity, fill_price FROM fills") == [(100, 106.0)]
+
+
+# --------------------------------------------------------------------------- warm-up
+
+
+def test_warm_up_requests_enough_history() -> None:
+    broker, clock = _world()
+    start = clock.now
+    _trader(broker, clock, warmup_bars=10, max_iterations=1).run()
+    # 1.5 calendar days per daily bar, plus slack for holidays.
+    assert broker.bar_calls[0] == (start - timedelta(days=15) - timedelta(days=5), start)
+
+    hourly = FakeBroker(clock=clock)
+    _trader(hourly, clock, timeframe="1Hour", warmup_bars=10, max_iterations=1).run()
+    assert hourly.bar_calls[0][0] == start - timedelta(hours=55) - timedelta(days=5)
+
+
+def test_without_history_trading_starts_with_the_next_bar() -> None:
+    broker, clock = _world(0.5)  # bar 0 is still forming
+    result = _trader(broker, clock, max_iterations=2).run()
+    assert result.warmup_bars == 0
+    assert result.bars == 1
+
+
+def test_zero_warm_up_still_skips_bars_completed_before_the_start() -> None:
+    broker, clock = _world()
+    result = _trader(broker, clock, warmup_bars=0, max_iterations=2).run()
+    assert result.warmup_bars == 0
+    assert result.bars == 1  # only bar 5
+
+
+# --------------------------------------------------------------------------- pre-flight
+
+
+def test_refuses_an_account_that_cannot_trade() -> None:
+    broker, clock = _world()
+    broker.account = dataclasses.replace(broker.account, status="ACCOUNT_CLOSED")
+    with pytest.raises(TradingError, match="cannot trade"):
+        _trader(broker, clock).run()
+    broker.account = dataclasses.replace(broker.account, status="ACTIVE", trading_blocked=True)
+    with pytest.raises(TradingError, match="cannot trade"):
+        _trader(broker, clock).run()
+
+
+def test_refuses_existing_positions_in_traded_symbols() -> None:
+    broker, clock = _world()
+    broker.positions = [BrokerPosition("AAPL", -5, 100.0)]
+    with pytest.raises(TradingError, match=r"already holds AAPL \(-5\)"):
+        _trader(broker, clock).run()
+
+    broker.positions = [BrokerPosition("MSFT", 5, 100.0)]  # other symbols are fine
+    assert _trader(broker, clock, max_iterations=1).run().bars == 0
+
+
+def test_refuses_open_orders_in_traded_symbols() -> None:
+    broker, clock = _world()
+    broker.open_orders = [BrokerOrder("x", "", "AAPL", "buy", "new", 1, 0, None, None)]
+    with pytest.raises(TradingError, match="open orders in AAPL"):
+        _trader(broker, clock).run()
+    assert broker.submitted == []
+
+
+def test_warns_when_virtual_cash_exceeds_buying_power(caplog: pytest.LogCaptureFixture) -> None:
+    broker, clock = _world()
+    broker.account = dataclasses.replace(broker.account, buying_power=50_000.0)
+    _trader(broker, clock, max_iterations=1).run()
+    assert "exceeds the account's buying power" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("market_clock", "message"),
+    [
+        ({"is_open": True, "next_close": "21:00Z"}, "Market is open (closes 21:00Z)"),
+        ({"is_open": False, "next_open": "14:30Z"}, "Market is closed (opens 14:30Z)"),
+    ],
+)
+def test_logs_the_market_clock(
+    market_clock: dict[str, Any], message: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO")
+    broker, clock = _world()
+    broker.market_clock = market_clock
+    _trader(broker, clock, max_iterations=1).run()
+    assert message in caplog.text
+
+
+def test_unavailable_market_clock_is_not_fatal(caplog: pytest.LogCaptureFixture) -> None:
+    broker, clock = _world()
+    broker.clock_error = BrokerError("GET /v2/clock: HTTP 503: busy", 503)
+    _trader(broker, clock, max_iterations=1).run()
+    assert "Market clock unavailable" in caplog.text
+
+
+# --------------------------------------------------------------------------- failures
+
+
+def test_transient_broker_errors_are_ridden_out(caplog: pytest.LogCaptureFixture) -> None:
+    broker, clock = _world()
+    broker.bar_errors = {1: BrokerError("timed out"), 2: BrokerError("timed out")}
+    result = _trader(broker, clock, max_iterations=5).run()
+    assert "Broker request failed (2 in a row)" in caplog.text
+    assert result.bars == 4  # bars 5 and 6 arrive together once the API recovers
+
+
+def test_persistent_broker_errors_stop_the_session(tmp_path: Path) -> None:
+    db = tmp_path / "paper.db"
+    broker, clock = _world()
+    broker.bar_errors = {i: BrokerError("down") for i in range(1, 20)}
+    config = _config(**{"persistence.enabled": True, "persistence.db_path": str(db)})
+    with pytest.raises(BrokerError, match="down"):
+        _trader(broker, clock, config, max_iterations=None).run()
+    assert clock.sleeps == [DAY] * 4  # five failures in a row
+    assert _db_rows(db, "SELECT finished_at FROM runs") == [(None,)]
+
+
+def test_ctrl_c_ends_the_session_cleanly(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("INFO")
+
+    def interrupt(seconds: float) -> None:
+        raise KeyboardInterrupt
+
+    broker, clock = _world()
+    result = _trader(broker, clock, sleep=interrupt, max_iterations=None).run()
+    assert "Interrupted; stopping" in caplog.text
+    assert (result.bars, result.report) == (0, None)
+    assert "No completed bars yet." in str(result)
+    assert "positions: flat" in str(result)
+
+
+# --------------------------------------------------------------------------- settings and output
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"timeframe": "2Min"}, "unknown timeframe '2Min'"),
+        ({"warmup_bars": -1}, "warmup_bars"),
+        ({"max_iterations": 0}, "max_iterations"),
+        ({"settle_seconds": -1.0}, "settle_seconds"),
+        ({"poll_seconds": 0.0}, "poll_seconds"),
+    ],
+)
+def test_invalid_settings_are_rejected(kwargs: dict[str, Any], message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        PaperTrader(_config(), FakeBroker(), **kwargs)
+
+
+def test_defaults_follow_the_timeframe() -> None:
+    minute = PaperTrader(_config(), FakeBroker(), timeframe="1Min")
+    assert minute.poll_seconds == 15.0  # a quarter of a bar
+    assert minute.config.metrics.periods_per_year == 252 * 390
+    assert PaperTrader(_config(), FakeBroker()).poll_seconds == 60.0  # capped
+    explicit = _config(**{"metrics.periods_per_year": 100.0})
+    assert PaperTrader(explicit, FakeBroker(), timeframe="1Min").config.periods_per_year == 100.0
+    assert len(minute.run_id) == 12
+    assert minute.symbols == ("AAPL",)
+
+
+def test_result_summary() -> None:
+    broker, clock = _world()
+    broker.fill_price = 106.0
+    result = _trader(broker, clock).run()
+    assert result.report is not None
+    assert result.to_dict() == {
+        "run_id": "t1",
+        "strategy": "always_long",
+        "symbols": ["AAPL"],
+        "timeframe": "1Day",
+        "dry_run": False,
+        "warmup_bars": 3,
+        "bars": 3,
+        "positions": {"AAPL": 100},
+        "metrics": result.report.to_dict(),
+    }
+    text = str(result)
+    assert "Paper session t1: always_long on AAPL (1Day bars, Alpaca paper account)" in text
+    assert "3 new bar(s) traded after 3 warm-up bar(s); positions: AAPL +100" in text
+    assert "PERFORMANCE REPORT" in text
