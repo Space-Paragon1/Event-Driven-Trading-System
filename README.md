@@ -381,7 +381,8 @@ Beware: the best of many backtests is optimistic. Validate it with walk-forward.
 The best of many backtests flatters the strategy. Walk-forward picks the best parameters on
 a training window, scores them on the unseen window that follows, and rolls forward
 (`--anchored` grows the training window instead). The test windows chain into one
-out-of-sample equity curve.
+out-of-sample equity curve. Each test window is warmed up on the bars before it and starts
+in the position the strategy already holds, as it would had it been trading all along.
 
 ```bash
 trading walk-forward --bars 1260 --train 504 --test 126 \
@@ -393,16 +394,16 @@ Walk-forward: 6 folds (rolling, train 504 / test 126 bars), optimising sharpe_ra
 
 fold  test window               fast_period   slow_period  IS sharpe_ratio  OOS sharpe_ratio
 --------------------------------------------------------------------------------------------
-   0  2025-12-08..2026-06-01             10            30           -0.091             1.874
+   0  2025-12-08..2026-06-01             10            30           -0.091             1.774
    1  2026-06-02..2026-11-24              5            30            0.968            -2.261
-   2  2026-11-25..2027-05-19             20            60            0.944             0.281
-   3  2027-05-20..2027-11-11             20            90            1.221            -0.384
+   2  2026-11-25..2027-05-19             20            60            0.944             0.089
+   3  2027-05-20..2027-11-11             20            90            1.221            -0.452
    4  2027-11-12..2028-05-05             10            30            0.590             4.439
-   5  2028-05-08..2028-10-30             10            30            1.451            -1.747
+   5  2028-05-08..2028-10-30             10            30            1.451            -0.940
 
 Out-of-sample (test windows chained):
   ... full performance report ...
-Walk-forward efficiency (OOS CAGR / IS CAGR): 0.51
+Walk-forward efficiency (OOS CAGR / IS CAGR): 0.62
 ```
 
 Walk-forward efficiency is out-of-sample CAGR over mean in-sample CAGR. Well below 1 means
@@ -444,7 +445,10 @@ A session runs in four steps:
    the traded symbols, because the strategy starts flat with a virtual account of
    `portfolio.starting_cash`.
 2. **Warm-up.** The last `--warmup` completed bars go to the strategy and indicators only,
-   never to the portfolio, so indicators start warm without trading.
+   never to the portfolio. Each symbol's last warm-up signal is then traded straight away,
+   so the strategy starts in its current position: buy-and-hold buys at once, and a
+   moving-average crossover above its slow average goes long without waiting for the next
+   cross.
 3. **Loop.** Every `--poll` seconds it collects fills for working orders, then runs the bars
    that completed since the last loop through the pipeline, exactly as a backtest would.
 4. **Stop.** On Ctrl-C, or after `--iterations` loops, it cancels its open orders and prints
@@ -588,9 +592,8 @@ These are deliberate scope limits, not oversights:
 - The synthetic calendar skips weekends but not market holidays.
 - Yahoo Finance data is split/dividend-adjusted and unofficial. Use CSV for data you
   control.
-- Paper trading starts flat and waits for the strategy's next signal after warm-up, so
-  buy-and-hold never enters. Protective exits act only on completed bars and only while the
-  trader runs, and a restarted trader does not resume an earlier session.
+- Protective exits in paper trading act only on completed bars and only while the trader
+  runs, and a restarted trader does not resume an earlier session.
 - Alpaca bars are unadjusted, so a split during warm-up or a session distorts indicators.
 
 The [roadmap](ROADMAP.md) tracks what comes next.

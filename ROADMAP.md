@@ -118,8 +118,8 @@ each release phase brings the README and changelog up to date with everything be
 ## Phase 6: Paper trading as a service (0.4.0)
 
 - [x] `paper` section in the config file (timeframe, warm-up, polling, data feed)
-- [ ] Start each strategy in its current position: carry the last warm-up signal into
-      trading, in backtests and paper trading alike (today buy-and-hold never enters after
+- [x] Start each strategy in its current position: carry the last warm-up signal into
+      trading, in backtests and paper trading alike (buy-and-hold used to never enter after
       a warm-up)
 - [ ] Late fills on a cancelled order are brought back to the target (today the position
       can drift until the next signal)

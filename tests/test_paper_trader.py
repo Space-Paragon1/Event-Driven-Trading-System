@@ -73,7 +73,7 @@ def test_trades_bars_that_complete_during_the_session() -> None:
 
     assert result.warmup_bars == 3
     assert result.bars == 3  # bars 5, 6 and 7 complete while it runs
-    (sent,) = broker.submitted  # warm-up bars never trade
+    (sent,) = broker.submitted  # the carried warm-up BUY; later BUYs add nothing
     assert (sent["client_order_id"], sent["side"], sent["quantity"]) == ("t1-O000001", "buy", 100)
     assert result.positions == {"AAPL": 100}
     assert result.report is not None
@@ -93,7 +93,7 @@ def test_dry_run_simulates_fills_and_sends_nothing() -> None:
     broker.positions = [BrokerPosition("AAPL", 5, 1.0)]  # pre-flight is skipped
     result = _trader(broker, clock, dry_run=True).run()
     assert broker.submitted == []
-    assert result.positions == {"AAPL": 100}  # filled by the simulator at bar 6's open
+    assert result.positions == {"AAPL": 100}  # filled by the simulator at bar 5's open
     assert "dry run (simulated fills)" in str(result)
     assert result.to_dict()["dry_run"] is True
 
@@ -141,6 +141,37 @@ def test_warm_up_requests_enough_history() -> None:
     hourly = FakeBroker(clock=clock)
     _trader(hourly, clock, timeframe="1Hour", warmup_bars=10, max_iterations=1).run()
     assert hourly.bar_calls[0][0] == start - timedelta(hours=55) - timedelta(days=5)
+
+
+def test_the_last_warm_up_signal_is_traded_at_the_start() -> None:
+    """The strategy takes its current position before any new bar completes."""
+    broker, clock = _world()
+    result = _trader(broker, clock, max_iterations=1).run()
+    assert result.bars == 0  # bar 5 is still forming
+    (sent,) = broker.submitted
+    assert (sent["side"], sent["quantity"], sent["order_type"]) == ("buy", 100, "market")
+
+
+def test_buy_and_hold_enters_after_a_warm_up() -> None:
+    """Regression: buy-and-hold signals only on its first bar, which warm-up used to swallow."""
+    broker, clock = _world()
+    broker.fill_price = 104.0
+    config = _config(**{"strategy.type": "buy_and_hold"})
+    result = _trader(broker, clock, config, strategy=None).run()
+    assert [o["side"] for o in broker.submitted] == ["buy"]
+    assert result.positions == {"AAPL": 100}
+
+
+def test_a_flat_warm_up_signal_sends_nothing() -> None:
+    class ExitThenHold(Strategy):
+        name = "exit_then_hold"
+
+        def on_bar(self, bar: MarketDataEvent) -> Signal:
+            return (Direction.EXIT if bar.close < 104.0 else Direction.HOLD), 1.0
+
+    broker, clock = _world()
+    _trader(broker, clock, strategy=ExitThenHold(), max_iterations=1).run()
+    assert broker.submitted == []
 
 
 def test_without_history_trading_starts_with_the_next_bar() -> None:

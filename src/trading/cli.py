@@ -125,8 +125,9 @@ Credentials come from APCA_API_KEY_ID and APCA_API_SECRET_KEY (paper keys from t
 Alpaca dashboard). Only the paper endpoint is supported; real money is never at risk.
 
 The strategy trades a virtual account of portfolio.starting_cash, starting flat. Bars
-replayed during warm-up only prime indicators, so the first trade waits for the first
-signal after the start. Stop with Ctrl-C: open orders are cancelled, positions are kept.
+replayed during warm-up prime indicators, and the last warm-up signal is traded at once,
+so the strategy starts in its current position. Stop with Ctrl-C: open orders are
+cancelled, positions are kept.
 
 The options below override the config file's paper section (timeframe, warmup_bars,
 poll_seconds, settle_seconds, feed).

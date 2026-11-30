@@ -10,7 +10,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
-from trading.backtest.engine import build_components, build_market_state, build_simulator
+from trading.backtest.engine import (
+    WarmupSignals,
+    build_components,
+    build_market_state,
+    build_simulator,
+)
 from trading.bus.event_bus import Component, EventBus
 from trading.config import TIMEFRAME_PERIODS_PER_YEAR, BacktestConfig
 from trading.errors import BrokerError, ConfigError, TradingError
@@ -100,7 +105,10 @@ class PaperTrader:
     3. sleeps ``poll_seconds``.
 
     Before trading it replays the most recent ``warmup_bars`` completed bars
-    through the strategy only, so indicators start warm.
+    through the strategy only, so indicators start warm. Each symbol's last
+    warm-up signal is then carried into trading (see :class:`WarmupSignals`),
+    so the strategy takes its current position straight away instead of
+    waiting for its next signal.
 
     The strategy trades a virtual account of ``portfolio.starting_cash``
     inside the paper account. To keep the two in step, the trader refuses to
@@ -208,6 +216,8 @@ class PaperTrader:
         warm = EventBus()
         market.register(warm)
         strategy.register(warm)
+        carried = WarmupSignals()
+        carried.register(warm)
         warmed = 0
         for timestamp, bars in self._warmup_slices():
             _publish_slice(warm, timestamp, bars)
@@ -228,6 +238,7 @@ class PaperTrader:
         traded = 0
         ok = False
         try:
+            carried.replay(bus)
             traded = self._loop(bus, broker_exec, writer)
             ok = True
         finally:

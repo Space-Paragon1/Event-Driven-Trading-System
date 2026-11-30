@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import logging
 import random
 import uuid
@@ -14,7 +15,14 @@ from typing import Any
 from trading.bus.event_bus import Component, EventBus
 from trading.config import BacktestConfig
 from trading.errors import DataError
-from trading.events.types import EndOfBarEvent, FillEvent, OrderType, TimeInForce
+from trading.events.types import (
+    Direction,
+    EndOfBarEvent,
+    FillEvent,
+    OrderType,
+    SignalEvent,
+    TimeInForce,
+)
 from trading.execution.simulator import ExecutionSimulator
 from trading.logger.handler import EventLogger
 from trading.market_data.csv_loader import CSVFeed
@@ -109,7 +117,9 @@ class BacktestEngine:
     **Warm-up.** Slices before ``warmup_until`` are shown only to the
     strategy and the shared market state (indicators, ATR), never to the
     portfolio, risk, metrics or persistence. Walk-forward testing uses this
-    so a test window starts with warmed-up indicators but no trades.
+    so a test window starts with warmed-up indicators. When trading starts,
+    each symbol's last warm-up signal is replayed (see
+    :class:`WarmupSignals`), so the strategy starts in its current position.
 
     Args:
         config:       Run configuration.
@@ -165,6 +175,8 @@ class BacktestEngine:
         warmup = EventBus()
         market.register(warmup)
         strategy.register(warmup)
+        carried = WarmupSignals()
+        carried.register(warmup)
         bus = EventBus()
         trading = False
 
@@ -180,6 +192,7 @@ class BacktestEngine:
                     for component in components:
                         component.register(bus)
                     trading = True
+                    carried.replay(bus)
                 target = bus if trading else warmup
                 for bar in bars:
                     target.publish(bar)
@@ -212,6 +225,49 @@ class BacktestEngine:
             trades=tuple(metrics.trades),
             symbol_stats=metrics.symbol_stats(),
         )
+
+
+class WarmupSignals:
+    """Carries each symbol's last warm-up signal into trading.
+
+    The order manager trades towards the target set by a strategy's last
+    BUY, SELL or EXIT, so at the end of a warm-up the strategy is already in
+    a position that nothing has traded. Buy-and-hold, for example, signals
+    only on its first bar, and a moving-average crossover only when the
+    averages cross. Register this on the warm-up bus, then call
+    :meth:`replay` on the trading bus once its components are registered:
+    the signals are published again, stamped at the last warm-up bar, so the
+    orders that establish the position fill on the first traded bar.
+    """
+
+    def __init__(self) -> None:
+        self._last: dict[str, SignalEvent] = {}
+        self._timestamp: datetime | None = None
+
+    def register(self, bus: EventBus) -> None:
+        bus.subscribe(SignalEvent, self._on_signal)
+        bus.subscribe(EndOfBarEvent, self._on_end_of_bar)
+
+    def replay(self, bus: EventBus) -> int:
+        """Publish the carried signals on *bus* and drain it; return how many there were."""
+        if self._timestamp is None:
+            return 0
+        at = self._timestamp
+        signals = [dataclasses.replace(self._last[s], timestamp=at) for s in sorted(self._last)]
+        self._last.clear()
+        for signal in signals:
+            bus.publish(signal)
+        bus.run()
+        if signals:
+            log.info("Carried %d warm-up signal(s) into trading", len(signals))
+        return len(signals)
+
+    def _on_signal(self, event: SignalEvent) -> None:
+        if event.direction is not Direction.HOLD:
+            self._last[event.symbol] = event
+
+    def _on_end_of_bar(self, event: EndOfBarEvent) -> None:
+        self._timestamp = event.timestamp
 
 
 def build_market_state(cfg: BacktestConfig) -> MarketState:

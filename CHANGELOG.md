@@ -12,6 +12,14 @@ All notable changes to this project are documented here. The format follows
   `feed`), so a paper-trading session is described by one file. The `paper` command's
   options override it, and each stored session records the settings it ran with.
 
+### Fixed
+
+- **Strategies started flat after a warm-up and waited for their next signal**, so
+  buy-and-hold never entered in paper trading or in walk-forward test windows, and a
+  crossover strategy sat out a trend that began during warm-up. Each symbol's last BUY,
+  SELL or EXIT from the warm-up is now carried into trading, so the strategy starts in its
+  current position. Walk-forward results change accordingly.
+
 ## [0.3.0] - 2026-11-29
 
 Portfolios, realistic orders, research tools and paper trading. Backtests that use only

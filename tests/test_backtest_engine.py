@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -19,7 +21,7 @@ from trading.events.types import (
     PortfolioUpdateEvent,
 )
 from trading.market_data.feed import MemoryFeed, SyntheticFeed
-from trading.signal.base import Signal, Strategy
+from trading.signal.base import PortfolioStrategy, Signal, Strategy
 
 
 def _config(**overrides: object) -> BacktestConfig:
@@ -292,17 +294,83 @@ def test_symbol_missing_from_some_slices_keeps_its_last_mark(spy: _Spy) -> None:
 # --------------------------------------------------------------------------- warm-up
 
 
-def test_warmup_slices_do_not_trade_or_count(spy: _Spy) -> None:
-    bars = [bar(100.0 + i, i) for i in range(10)]
-    strategy = _Scripted({1: Direction.BUY, 6: Direction.BUY})
-    engine = BacktestEngine(
-        _config(), feed=_ListFeed(bars), strategy=strategy, warmup_until=bars[4].timestamp
-    )
-    result = engine.run()
+def _warm_run(script: dict[int, Direction], **overrides: object) -> BacktestResult:
+    """Ten bars, the first four of them warm-up."""
+    bars = [bar(100.0 + i, i, open=99.5 + i) for i in range(10)]
+    return BacktestEngine(
+        _config(**overrides),
+        feed=_ListFeed(bars),
+        strategy=_Scripted(script),
+        warmup_until=bars[4].timestamp,
+    ).run()
+
+
+def test_warmup_slices_do_not_count(spy: _Spy) -> None:
+    result = _warm_run({6: Direction.BUY})
     assert result.report.n_bars == 6
-    assert [u.timestamp for u in spy.updates] == [b.timestamp for b in bars[4:]]
-    assert [o.timestamp for o in spy.orders] == [bars[6].timestamp]  # the warm-up BUY is ignored
-    assert [f.timestamp for f in spy.fills] == [bars[7].timestamp]
+    assert [u.timestamp for u in spy.updates] == [bar(0.0, i).timestamp for i in range(4, 10)]
+    assert [o.timestamp for o in spy.orders] == [bar(0.0, 6).timestamp]
+    assert [f.timestamp for f in spy.fills] == [bar(0.0, 7).timestamp]
+
+
+def test_last_warmup_signal_is_carried_into_trading(spy: _Spy) -> None:
+    """A warm-up BUY puts the strategy in its position at the first traded bar."""
+    result = _warm_run({1: Direction.BUY, 6: Direction.BUY}, **{"execution.slippage_bps": 0.0})
+    # Ordered at the last warm-up bar's close, filled at the first traded bar's open.
+    assert [(o.timestamp, o.quantity) for o in spy.orders] == [(bar(0.0, 3).timestamp, 100)]
+    assert [(f.timestamp, f.fill_price) for f in spy.fills] == [(bar(0.0, 4).timestamp, 103.5)]
+    assert result.symbol_stats[0].final_position == 100  # the second BUY adds nothing
+
+
+@pytest.mark.parametrize(
+    ("script", "expected"),
+    [
+        ({1: Direction.BUY, 2: Direction.SELL}, -100),  # the last signal wins
+        ({1: Direction.SELL, 2: Direction.HOLD}, -100),  # HOLD does not replace it
+        ({1: Direction.BUY, 3: Direction.EXIT}, 0),  # an EXIT carries a flat position
+        ({}, 0),  # no actionable signal: nothing to carry
+    ],
+)
+def test_carried_position_follows_the_last_actionable_signal(
+    spy: _Spy, script: dict[int, Direction], expected: int
+) -> None:
+    result = _warm_run(script, **{"order_manager.allow_short": True})
+    assert result.symbol_stats[0].final_position == expected
+    assert len(spy.orders) == (1 if expected else 0)
+
+
+def test_portfolio_strategies_carry_every_symbol(spy: _Spy) -> None:
+    class LongTheLeader(PortfolioStrategy):
+        name = "leader"
+
+        def on_slice(
+            self, timestamp: datetime, bars: Mapping[str, MarketDataEvent]
+        ) -> Mapping[str, Signal]:
+            if timestamp != bar(0.0, 1).timestamp:
+                return {}
+            best = max(bars, key=lambda s: bars[s].close)
+            return {s: (Direction.BUY if s == best else Direction.EXIT, 1.0) for s in bars}
+
+    a = [bar(100.0 + i, i, symbol="A") for i in range(6)]
+    b = [bar(50.0, i, symbol="B") for i in range(6)]
+    result = BacktestEngine(
+        _config(),
+        feeds=[_ListFeed(a), _ListFeed(b)],
+        strategy=LongTheLeader(),
+        warmup_until=a[3].timestamp,
+    ).run()
+    assert [(o.symbol, o.timestamp) for o in spy.orders] == [("A", a[2].timestamp)]
+    assert {s.symbol: s.final_position for s in result.symbol_stats} == {"A": 100, "B": 0}
+
+
+def test_buy_and_hold_is_invested_from_the_first_traded_bar() -> None:
+    feed = SyntheticFeedFactory(120)
+    start = feed.bars[60].timestamp
+    result = BacktestEngine(
+        _config(**{"strategy.type": "buy_and_hold"}), feed=feed, warmup_until=start
+    ).run()
+    assert [f.timestamp for f in result.fills] == [start]
+    assert result.report.exposure_pct == 100.0
 
 
 def test_warmup_primes_indicators() -> None:
