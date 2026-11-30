@@ -1,12 +1,14 @@
-"""Command-line interface: ``trading-backtest`` / ``python -m trading``.
+"""Command-line interface: ``trading`` or ``python -m trading``.
+
+``trading-backtest``, the name before 0.3.0, still works as an alias.
 
 Commands::
 
-    trading-backtest [run] [options]      one backtest (the default command)
-    trading-backtest sweep ...            grid search over parameters
-    trading-backtest walk-forward ...     walk-forward validation
-    trading-backtest paper ...            paper trading on live Alpaca bars
-    trading-backtest runs                 list stored runs and sweeps
+    trading [run] [options]      one backtest (the default command)
+    trading sweep ...            grid search over parameters
+    trading walk-forward ...     walk-forward validation
+    trading paper ...            paper trading on live Alpaca bars
+    trading runs                 list stored runs and sweeps
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ EXIT_FAILURE = 1
 EXIT_USAGE = 2
 EXIT_INTERRUPTED = 130
 
-PROG = "trading-backtest"
+PROG = "trading"
 COMMANDS = ("run", "sweep", "walk-forward", "paper", "runs")
 
 _EPILOG = f"""\

@@ -1,6 +1,6 @@
 # Reproduces the chart in the README:
 #
-#   trading-backtest --config config/demo.yaml --save-chart docs/images/backtest.png
+#   trading --config config/demo.yaml --save-chart docs/images/backtest.png
 #
 # Two years of synthetic daily bars (default seed), a 400-share target position
 # and a looser drawdown breaker than the default so the strategy keeps trading.

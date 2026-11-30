@@ -4,6 +4,51 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-11-29
+
+Portfolios, realistic orders, research tools and paper trading. Backtests that use only
+0.2.0 features are unaffected: the README demo reproduces its 0.2.0 numbers exactly.
+
+### Added
+
+- **Portfolios.** Several symbols trade as one account (`simulation.symbols`, `--symbols`).
+  Feeds are merged into time slices, the benchmark is equal-weight buy-and-hold, and the
+  report adds a per-symbol breakdown. Synthetic symbols can share a market factor
+  (`simulation.correlation`), and CSV paths take a `{symbol}` template.
+- **Orders.** Limit and stop orders, day and good-till-cancelled time in force, reduce-only
+  orders, fills capped at a share of bar volume (`execution.max_volume_pct`), a minimum
+  commission, and cancellation through `CancelOrderEvent` and `OrderCancelledEvent`.
+- **Position sizing.** `fixed`, `percent` of equity, or `atr` risk-based
+  (`order_manager.sizing`, `--sizing`, `--percent`), with optional limit entries.
+- **Exits.** Stop-loss (percent or ATR) and take-profit orders kept on every open position
+  (`exits`, `--stop-loss`, `--take-profit`).
+- **Risk limits** on position value per symbol and on gross leverage. Every limit can be
+  disabled with `null`.
+- **Strategies:** `buy_and_hold`, and the cross-sectional `momentum_rotation` and `pairs`,
+  built on the new `PortfolioStrategy` base class. Strategies can emit `EXIT` to go flat.
+- **Research.** `trading sweep` runs a parameter grid in parallel and ranks the results;
+  `trading walk-forward` tunes on rolling or anchored windows and reports chained
+  out-of-sample performance and walk-forward efficiency. Both are stored in SQLite, and
+  `trading runs` lists everything stored.
+- **Paper trading.** `trading paper` runs any strategy on live Alpaca bars against an
+  Alpaca paper account (paper endpoint only), with pre-flight checks, indicator warm-up,
+  idempotent order submission and a `--dry-run` mode that simulates fills.
+- Turnover and risk-veto count in the performance report.
+- A [roadmap](ROADMAP.md) from foundations to 1.0.
+
+### Changed
+
+- The command is now `trading`. `trading-backtest` still works as an alias.
+- `simulation.symbols` replaces `simulation.symbol`, which is still accepted.
+- `PortfolioUpdateEvent` describes the whole portfolio: cash, equity and one
+  `PositionSnapshot` per symbol, in place of the single-position fields.
+- A new signal cancels the symbol's working orders and replaces them with one order sized
+  against the filled position.
+- The SQLite schema is at version 3. Version 2 databases are migrated in place. Runs record
+  a `kind` (`backtest` or `paper`), and new tables hold positions, cancellations and sweeps.
+- The backtest engine accepts a warm-up period that primes the strategy and indicators
+  without trading.
+
 ## [0.2.0] - 2026-11-17
 
 This release fixes bugs that made 0.1.0 backtest results meaningless, so results from 0.1.0
@@ -80,5 +125,6 @@ are not comparable with this version.
   MA-crossover, RSI and random strategies, order manager, risk manager, execution
   simulator, portfolio tracker, metrics, SQLite persistence and an equity chart.
 
+[0.3.0]: https://github.com/Space-Paragon1/Event-Driven-Trading-System/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Space-Paragon1/Event-Driven-Trading-System/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Space-Paragon1/Event-Driven-Trading-System/releases/tag/v0.1.0

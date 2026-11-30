@@ -39,8 +39,8 @@ each release phase brings the README and changelog up to date with everything be
 | 1. Trustworthy backtester | 0.2.0 | Done |
 | 2. Portfolio realism | 0.3.0 | Done |
 | 3. Research tools | 0.3.0 | Done |
-| 4. Paper trading | 0.3.0 | Done, not yet committed |
-| 5. Release 0.3.0 | 0.3.0 | **Next** |
+| 4. Paper trading | 0.3.0 | Done |
+| 5. Release 0.3.0 | 0.3.0 | **In progress** |
 | 6. Paper trading as a service | 0.4.0 | Not started |
 | 7. Simulation realism | 0.5.0 | Not started |
 | 8. Research evidence | 0.5.0 | Not started |
@@ -93,8 +93,6 @@ each release phase brings the README and changelog up to date with everything be
 
 ## Phase 4: Paper trading (0.3.0)
 
-Done in the working tree and waiting to be committed.
-
 - [x] One pipeline builder shared by backtests and paper trading (`build_components`)
 - [x] Alpaca client: account, clock, positions, orders and bars, with retries and
       idempotent order IDs; paper endpoint only
@@ -110,12 +108,12 @@ Done in the working tree and waiting to be committed.
 
 ## Phase 5: Release 0.3.0
 
-- [ ] README covers phases 2 to 4, with an up-to-date Limitations section
-- [ ] Changelog entry for 0.3.0
-- [ ] Console script renamed to `trading`, with `trading-backtest` kept as an alias
-- [ ] Version bumped to 0.3.0 and the demo chart regenerated
-- [ ] Tags `v0.1.0` and `v0.2.0` created (the changelog already links to them)
-- [ ] Merged through a pull request with CI green, tagged `v0.3.0`, GitHub release published
+- [x] Console script renamed to `trading`, with `trading-backtest` kept as an alias
+- [x] Version bumped to 0.3.0 and the demo chart regenerated
+- [x] README covers phases 2 to 4, with an up-to-date Limitations section
+- [x] Changelog entry for 0.3.0
+- [x] Tags `v0.1.0` and `v0.2.0` created (the changelog already links to them)
+- [ ] Pushed to `main` with CI green, tagged `v0.3.0`, GitHub release published
 
 ## Phase 6: Paper trading as a service (0.4.0)
 

@@ -30,7 +30,7 @@ cov:  ## Run tests with branch coverage
 check: lint typecheck cov  ## Everything CI runs
 
 demo:  ## Regenerate the README chart
-	trading-backtest --config config/demo.yaml --save-chart docs/images/backtest.png
+	trading --config config/demo.yaml --save-chart docs/images/backtest.png
 
 clean:  ## Remove caches and build artifacts
 	rm -rf build dist *.egg-info src/*.egg-info .pytest_cache .mypy_cache .ruff_cache .hypothesis .coverage htmlcov

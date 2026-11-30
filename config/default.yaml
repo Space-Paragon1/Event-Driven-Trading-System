@@ -3,7 +3,7 @@
 # Every value here equals the built-in default (a test enforces this), so this
 # file doubles as a reference. Copy it, change what you need, and run:
 #
-#   trading-backtest --config my.yaml
+#   trading --config my.yaml
 #
 # Unknown keys are rejected with a "did you mean" hint, so typos fail loudly.
 

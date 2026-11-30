@@ -1,6 +1,6 @@
 """Run from a source checkout without installing: ``python main.py [options]``.
 
-Once installed (``pip install -e .``), prefer ``trading-backtest`` or ``python -m trading``.
+Once installed (``pip install -e .``), prefer ``trading`` or ``python -m trading``.
 """
 
 import sys

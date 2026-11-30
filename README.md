@@ -2,17 +2,18 @@
 
 [![CI](https://github.com/Space-Paragon1/Event-Driven-Trading-System/actions/workflows/ci.yml/badge.svg)](https://github.com/Space-Paragon1/Event-Driven-Trading-System/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-blue)
-![Coverage](https://img.shields.io/badge/coverage-97%25-brightgreen)
+![Coverage](https://img.shields.io/badge/coverage-98%25-brightgreen)
 ![mypy](https://img.shields.io/badge/mypy-strict-blue)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-A causal, event-driven backtesting engine in Python. Market data, signals, orders, risk
-checks, fills and portfolio snapshots are typed, immutable events on a publish/subscribe
-bus. No component calls another directly, so any of them can be swapped, tested in
-isolation, or recorded.
+A causal, event-driven backtesting and paper-trading engine in Python. Market data,
+signals, orders, risk checks, fills and portfolio snapshots are typed, immutable events on
+a publish/subscribe bus. No component calls another directly, so any of them can be
+swapped, tested in isolation, or recorded. The pipeline that runs a backtest also trades an
+Alpaca paper account; only the execution component changes.
 
-The goal is a backtest you can trust: **no look-ahead**, **correct long/short accounting**,
+The goal is results you can trust: **no look-ahead**, **correct long/short accounting**,
 **mark-to-market metrics on every bar**, and **deterministic, reproducible runs**, each
 property enforced by tests.
 
@@ -23,23 +24,27 @@ property enforced by tests.
 
 ## Highlights
 
-- **No look-ahead bias.** Strategies see bar *t* after it closes; orders fill at bar
-  *t + 1*'s open, with adverse slippage and commission.
-- **Strictly causal event loop.** Each bar's full event cascade settles before the next bar
-  is read.
-- **Target-position order management.** Signals express a desired exposure, and the order
-  manager trades only the difference against filled *plus working* orders, so repeated
-  signals never pile up.
-- **Pre-trade risk.** A position limit and a drawdown circuit breaker that always lets you
-  reduce risk.
+- **No look-ahead bias.** Strategies see bar *t* after it closes; orders trade on bar
+  *t + 1* at the earliest, with adverse slippage and commission.
+- **Strictly causal event loop.** Each time slice's full event cascade settles before the
+  next one is read.
+- **Portfolios.** One account trades many symbols, with per-symbol strategies or
+  cross-sectional ones such as momentum rotation and pairs trading.
+- **Realistic orders.** Market, limit and stop orders, day or good-till-cancelled, partial
+  fills capped by bar volume, and minimum commissions.
+- **Sizing and exits.** Fixed, percent-of-equity or ATR-risk position sizing, and a
+  stop-loss and take-profit kept on every open position.
+- **Pre-trade risk.** Limits on position size, position value, gross leverage and drawdown
+  that always let you reduce risk.
 - **Correct accounting.** Average-cost P&L for longs, shorts and flips, checked by
   property-based tests.
-- **Rich analytics.** CAGR, volatility, Sharpe, Sortino, Calmar, max drawdown depth and
-  duration, round-trip win rate, profit factor, exposure, and a buy-and-hold benchmark.
-- **Pluggable data.** Synthetic GBM (seeded), CSV replay, or Yahoo Finance.
-- **Run store.** Every event of every run goes to SQLite, tagged with a run ID, alongside the
-  config and final report.
-- **Engineering.** Strict mypy, ruff, 220+ tests at 97% branch coverage, CI on Linux, macOS
+- **Research tools.** Parallel parameter sweeps, and walk-forward validation that reports
+  out-of-sample results.
+- **Paper trading.** Any strategy runs on live Alpaca bars against a paper account, or on
+  simulated fills with `--dry-run`.
+- **Run store.** Every event of every backtest and paper session goes to SQLite, alongside
+  sweep and walk-forward results.
+- **Engineering.** Strict mypy, ruff, 500+ tests at 98% branch coverage, CI on Linux, macOS
   and Windows across Python 3.11–3.14.
 
 ## Quick start
@@ -50,30 +55,41 @@ cd Event-Driven-Trading-System
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -e ".[all]"                              # core needs only PyYAML
 
-trading-backtest                                     # synthetic data, MA crossover
+trading                                              # synthetic data, MA crossover
 ```
 
 ```bash
-trading-backtest --strategy rsi --bars 1000                      # another strategy, longer run
-trading-backtest --symbol SPY --from 2020-01-01 --to 2025-01-01  # real data (Yahoo Finance)
-trading-backtest --csv prices.csv --symbol SPY                   # your own data
-trading-backtest --allow-short --quantity 200                    # long/short, bigger size
-trading-backtest --save-chart run.png                            # chart to file (--chart: window)
-trading-backtest --json | jq .metrics.sharpe_ratio               # machine-readable output
-trading-backtest --config my.yaml -v                             # full config, log every event
+trading --strategy rsi --bars 1000                      # another strategy, longer run
+trading --symbols SPY --from 2020-01-01 --to 2025-01-01  # real data (Yahoo Finance)
+trading --symbols AAPL,MSFT,NVDA,AMZN \
+        --strategy momentum_rotation --sizing percent --percent 50  # a portfolio
+trading --csv prices.csv --symbol SPY                   # your own data
+trading --allow-short --stop-loss 5 --take-profit 10    # long/short with exits
+trading --save-chart run.png                            # chart to file (--chart: window)
+trading --json | jq .metrics.sharpe_ratio               # machine-readable output
+trading --config my.yaml -v                             # full config, log every event
 ```
 
-`python -m trading` works too, as does `python main.py` from a checkout without installing the package. Run
-`trading-backtest --help` for every option.
+| Command | What it does |
+|---|---|
+| `trading [run]` | One backtest (the default command) |
+| `trading sweep` | Backtest every combination of a parameter grid and rank them |
+| `trading walk-forward` | Tune on one window, test on the next unseen one, repeat |
+| `trading paper` | Paper-trade on live Alpaca bars |
+| `trading runs` | List stored runs, sweeps and paper sessions |
+
+`python -m trading` works too, as does `python main.py` from a checkout. `trading-backtest`,
+the command's name before 0.3.0, still works. Run `trading COMMAND --help` for every
+option.
 
 <details>
 <summary>Sample output</summary>
 
 ```text
-16:10:07  [Signal]     AAPL 2024-03-13 00:00  BUY strength=0.0076
-16:10:07  [Order]      AAPL 2024-03-13 00:00  O000001 BUY 400 @ ref 181.90
-16:10:07  [Approved]   AAPL 2024-03-13 00:00  O000001
-16:10:07  [Fill]       AAPL 2024-03-14 00:00  O000001 BUY 400 @ 182.9983  comm=4.00
+19:58:59  [Signal]     AAPL 2024-03-13 00:00  BUY strength=0.0076
+19:58:59  [Order]      AAPL 2024-03-13 00:00  O000001 BUY 400 MARKET @ ref 181.90  (signal)
+19:58:59  [Approved]   AAPL 2024-03-13 00:00  O000001
+19:58:59  [Fill]       AAPL 2024-03-14 00:00  O000001 BUY 400 @ 182.9983  comm=4.00
 ...
 
 Backtest  AAPL | ma_crossover | synthetic data | 504 bars (2024-01-02 to 2025-12-05)
@@ -98,6 +114,8 @@ Backtest  AAPL | ma_crossover | synthetic data | 504 bars (2024-01-02 to 2025-12
   Fills                                     31
   Commission                           $124.00
   Exposure                              40.1 %
+  Turnover                              16.60x
+  Risk vetoes                                0
 ==============================================
 ```
 
@@ -111,15 +129,18 @@ The order is placed on the signal bar's close (03-13) and filled at the next bar
 
 ```mermaid
 flowchart LR
-    Feed[(Feed<br/>synthetic · CSV · Yahoo)] -->|MarketDataEvent| Strategy
+    Feed[(Market data<br/>synthetic · CSV · Yahoo · Alpaca)] -->|MarketDataEvent| Strategy
     Strategy -->|SignalEvent| OM[Order Manager]
     OM -->|OrderEvent| Risk[Risk Manager]
-    Risk -->|ApprovedOrderEvent| Exec[Execution Simulator]
+    Exits[Exit Manager] -->|OrderEvent: stop, take-profit| Risk
+    Risk -->|ApprovedOrderEvent| Exec[Execution<br/>simulator or broker]
     Risk -.->|RiskVetoEvent| OM
+    OM -.->|CancelOrderEvent| Exec
     Exec -->|FillEvent| Portfolio
+    Exec -->|FillEvent| OM & Exits & Risk & Metrics
+    Exec -.->|OrderCancelledEvent| OM
     Portfolio -->|PortfolioUpdateEvent| Metrics
     Portfolio -->|PortfolioUpdateEvent| Risk
-    Exec -->|FillEvent| OM & Risk & Metrics
     Bus{{Event bus}} -.- Logger & SQLite[(SQLite)]
 ```
 
@@ -128,13 +149,15 @@ Every arrow is an event on the bus. The logger and SQLite writer subscribe to ev
 | Event | Published by | Meaning |
 |---|---|---|
 | `MarketDataEvent` | engine (from a feed) | one OHLCV bar |
-| `SignalEvent` | strategy | BUY / SELL / HOLD plus strength in [0, 1] |
-| `OrderEvent` | order manager | market order sized to reach the target position |
+| `SignalEvent` | strategy | BUY / SELL / EXIT / HOLD plus strength in [0, 1] |
+| `OrderEvent` | order manager, exit manager | an order sized to reach a target, or a protective exit |
 | `ApprovedOrderEvent` | risk manager | order passed every check |
 | `RiskVetoEvent` | risk manager | order rejected, with reason |
-| `FillEvent` | execution simulator | execution at the next bar's open |
-| `PortfolioUpdateEvent` | portfolio | mark-to-market snapshot, once per bar |
-| `EndOfBarEvent` | engine | clock tick: the bar's cascade has settled |
+| `CancelOrderEvent` | order manager, exit manager | request to cancel a working order |
+| `OrderCancelledEvent` | execution | order ended with shares unfilled (cancelled, expired, rejected) |
+| `FillEvent` | execution | shares traded, with price and commission |
+| `PortfolioUpdateEvent` | portfolio | mark-to-market snapshot, once per time slice |
+| `EndOfBarEvent` | engine | clock tick: the slice's cascade has settled |
 
 Events are frozen, slotted, keyword-only dataclasses.
 
@@ -160,35 +183,98 @@ sequenceDiagram
     P->>R: PortfolioUpdateEvent: equity marked at close(t)
 ```
 
-The engine is the clock:
+The engine is the clock. Feeds are merged into time slices, one bar per symbol:
 
 ```python
-for bar in feed:
-    bus.publish(bar)
-    bus.run()  # fills, signal, order, risk decision
-    bus.publish(EndOfBarEvent(...))
-    bus.run()  # mark-to-market snapshot
+for timestamp, bars in merge_feeds(feeds):
+    for bar in bars:
+        bus.publish(bar)
+    bus.run()  # fills, signals, orders, risk decisions
+    bus.publish(EndOfBarEvent(timestamp=timestamp))
+    bus.run()  # mark-to-market snapshot, cross-sectional strategies
 ```
 
 ### Design decisions
 
 | Decision | Why |
 |---|---|
-| **Drain the bus after every bar** | Queuing all bars first (a common mistake) makes every signal run *after* the whole dataset is processed, so every order is priced off the final bar. A regression test pins this. |
-| **Fill at the next open** | A decision made on bar *t*'s close cannot trade at that close. Slippage is adverse, never symmetric noise that averages to zero. |
+| **Drain the bus after every slice** | Queuing all bars first (a common mistake) makes every signal run *after* the whole dataset is processed, so every order is priced off the final bar. A regression test pins this. |
+| **Fill on the next bar** | A decision made on bar *t*'s close cannot trade at that close. Slippage is adverse, never symmetric noise that averages to zero. |
+| **Assume the worst within a bar** | OHLC bars don't say what traded first. When a bar touches both a stop and a take-profit, the stop is assumed to fill first. |
 | **Target positions, not order sizes** | BUY means "be long *N*". The order manager orders the delta against the filled position plus working orders, so a strategy can emit BUY every bar without stacking exposure. |
 | **Risk checks only constrain new exposure** | Reducing or closing a position is always allowed, even with the drawdown breaker tripped. Getting out must never be blocked. |
-| **Explicit end-of-bar clock event** | The portfolio snapshot has to include fills that happened *during* the bar, which only the engine can know have settled. |
+| **Explicit end-of-bar clock event** | The portfolio snapshot has to include fills that happened *during* the slice, which only the engine can know have settled. |
+| **One pipeline for backtests and paper trading** | Both build the same strategy, order manager, exits, risk, portfolio and metrics. Only execution differs, so a paper session runs exactly the code a backtest validated. |
 | **Sequential IDs and seeded randomness** | Two runs with the same config produce identical events, fills and reports. |
 | **Fail fast** | Handler exceptions propagate, and invalid config, unknown keys and malformed data raise precise errors. A strategy name that doesn't exist won't silently become `random`. |
 
+## Portfolios, orders and risk
+
+### Several symbols
+
+`--symbols AAPL,MSFT` (or `simulation.symbols`) trades one account across every symbol.
+Feeds are merged into time slices, and a symbol missing from a slice keeps its last price.
+Synthetic feeds can share a market factor (`simulation.correlation`), CSV takes a path
+template such as `data/{symbol}.csv`, and Yahoo Finance downloads each symbol.
+
+### Orders and fills
+
+Orders fill on later bars of their symbol:
+
+| Order | Fills |
+|---|---|
+| `MARKET` | at the open |
+| `LIMIT` | at the open if it is already at or through the limit, else at the limit if the bar's range reaches it |
+| `STOP` | at the open if it gapped through the stop, else at the stop if the bar's range reaches it |
+
+- Market and stop fills pay `slippage_bps` against you, never past the bar's high or low.
+  Limit fills never trade worse than the limit.
+- Commission per fill is `max(commission_min, commission_per_share × shares)`.
+- With `max_volume_pct` set, at most that share of a bar's volume fills. The rest stays
+  working (`gtc`) or is cancelled (`day`).
+- Orders that add exposure use `order_manager.order_type`: `market`, or `limit` priced
+  `limit_offset_bps` better than the last close. Orders that reduce or flip a position are
+  always market orders, so exits are never missed.
+
+### Position sizing
+
+| `sizing` | Target position |
+|---|---|
+| `fixed` | `quantity` shares |
+| `percent` | `percent_equity` % of equity, at the last close |
+| `atr` | the size that loses `risk_pct` % of equity on a move of `atr_multiple × ATR(atr_period)` |
+
+Sizes use the previous slice's equity, never the bar being traded.
+
+### Exits
+
+`--stop-loss PCT` and `--take-profit PCT` (or `exits.stop_loss_atr` for a stop measured in
+ATRs) keep a reduce-only stop and take-profit on every open position, priced from its
+average cost and replaced after each fill. When one fills, the other is cancelled.
+
+### Risk limits
+
+The risk manager checks these in order, and only for orders that increase exposure.
+Reducing or closing a position is always allowed, and protective exits are always
+approved.
+
+1. `max_position`: shares per symbol, counting approved orders not yet filled.
+2. `max_position_pct`: position value per symbol, as a percentage of equity.
+3. `max_gross_leverage`: gross exposure across all symbols, as a multiple of equity.
+4. `max_drawdown_pct`: once equity falls this far below its peak, no new exposure.
+
+Set any limit to `null` to disable it.
+
 ## Strategies
 
-| Key | Logic |
-|---|---|
-| `ma_crossover` | BUY when SMA(fast) crosses above SMA(slow), SELL on the cross below |
-| `rsi` | Wilder's RSI: BUY on crossing into oversold, SELL on crossing into overbought (mean reversion) |
-| `random` | Uniform random BUY/SELL/HOLD: a null baseline any real strategy should beat |
+| Key | Kind | Logic |
+|---|---|---|
+| `ma_crossover` | per symbol | BUY when SMA(fast) crosses above SMA(slow), SELL on the cross below |
+| `rsi` | per symbol | Wilder's RSI: BUY on crossing into oversold, SELL on crossing into overbought (mean reversion) |
+| `buy_and_hold` | per symbol | Buys every symbol on its first bar and never sells: a benchmark that pays the same costs |
+| `random` | per symbol | Uniform random BUY/SELL/HOLD: a null baseline any real strategy should beat |
+| `momentum_rotation` | portfolio | Every `rebalance_every` bars, holds the `top_k` symbols with the best `lookback` return and exits the rest. Leaders with a negative return are exited too, so a falling market means cash. |
+| `pairs` | portfolio | Two symbols. Trades the z-score of the spread `log(A) − β·log(B)`, with β from a rolling least-squares fit. Needs `allow_short`. |
 
 With `allow_short: false` (the default), SELL exits to flat. With `true`, it reverses to a
 short of the same size.
@@ -224,8 +310,147 @@ print(result.report)
 ```
 
 This emits BUY on *every* bar above the average, yet trades only when the regime flips. That
-comes from target-position sizing. To make it available from the CLI and config, add it to
-`STRATEGIES` in [`signal/registry.py`](src/trading/signal/registry.py).
+comes from target-position sizing.
+
+For decisions that compare symbols, subclass `PortfolioStrategy` and implement `on_slice`,
+which sees every symbol's bar for a time slice at once:
+
+```python
+from collections.abc import Mapping
+from datetime import datetime
+
+from trading.signal.base import PortfolioStrategy
+
+
+class LongTheLeader(PortfolioStrategy):
+    """Holds whichever symbol gained the most since the previous slice."""
+
+    name = "leader"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.last: dict[str, float] = {}
+
+    def on_slice(
+        self, timestamp: datetime, bars: Mapping[str, MarketDataEvent]
+    ) -> Mapping[str, Signal]:
+        gains = {s: b.close / self.last.get(s, b.close) for s, b in bars.items()}
+        self.last.update({s: b.close for s, b in bars.items()})
+        best = max(gains, key=gains.__getitem__)
+        return {s: (Direction.BUY if s == best else Direction.EXIT, 1.0) for s in bars}
+
+
+config = BacktestConfig().with_overrides({"simulation.symbols": ["AAPL", "MSFT", "NVDA"]})
+result = BacktestEngine(config, strategy=LongTheLeader()).run()
+```
+
+To make a strategy available from the CLI and config, add it to `STRATEGIES` in
+[`signal/registry.py`](src/trading/signal/registry.py).
+
+## Research
+
+### Parameter sweeps
+
+```bash
+trading sweep --bars 756 --param strategy.fast_period=5:20:5 \
+                         --param strategy.slow_period=30,60,90
+```
+
+`--param` takes an inclusive range `start:stop[:step]` or a list `a,b,c`; repeat it to build
+a grid. Every combination runs on the same data, in parallel (`--jobs`), and is ranked by
+`--metric` (default `sharpe_ratio`, or any report field).
+
+```text
+Sweep: 12 combinations, ranked by sharpe_ratio  (stored as e4004d89ee16)
+
+fast_period  slow_period   return %     sharpe   max dd %     trades
+--------------------------------------------------------------------
+         15           60      +3.50      0.521       2.59          5
+         20           60      +3.35      0.499       2.87          5
+         20           90      +2.94      0.460       3.25          3
+         15           90      +1.95      0.314       3.05          4
+         10           90      +1.76      0.287       3.90          4
+
+Best: --param strategy.fast_period=15 --param strategy.slow_period=60
+
+Beware: the best of many backtests is optimistic. Validate it with walk-forward.
+```
+
+### Walk-forward validation
+
+The best of many backtests flatters the strategy. Walk-forward picks the best parameters on
+a training window, scores them on the unseen window that follows, and rolls forward
+(`--anchored` grows the training window instead). The test windows chain into one
+out-of-sample equity curve.
+
+```bash
+trading walk-forward --bars 1260 --train 504 --test 126 \
+    --param strategy.fast_period=5:20:5 --param strategy.slow_period=30:90:30
+```
+
+```text
+Walk-forward: 6 folds (rolling, train 504 / test 126 bars), optimising sharpe_ratio
+
+fold  test window               fast_period   slow_period  IS sharpe_ratio  OOS sharpe_ratio
+--------------------------------------------------------------------------------------------
+   0  2025-12-08..2026-06-01             10            30           -0.091             1.874
+   1  2026-06-02..2026-11-24              5            30            0.968            -2.261
+   2  2026-11-25..2027-05-19             20            60            0.944             0.281
+   3  2027-05-20..2027-11-11             20            90            1.221            -0.384
+   4  2027-11-12..2028-05-05             10            30            0.590             4.439
+   5  2028-05-08..2028-10-30             10            30            1.451            -1.747
+
+Out-of-sample (test windows chained):
+  ... full performance report ...
+Walk-forward efficiency (OOS CAGR / IS CAGR): 0.51
+```
+
+Walk-forward efficiency is out-of-sample CAGR over mean in-sample CAGR. Well below 1 means
+much of the in-sample result came from fitting noise. On synthetic random-walk data like
+this, all of it is noise, which is exactly what the check should reveal.
+
+`trading runs` lists stored backtests, paper sessions, sweeps and walk-forward runs, newest
+first.
+
+## Paper trading
+
+```bash
+export APCA_API_KEY_ID=...       # paper keys from the Alpaca dashboard
+export APCA_API_SECRET_KEY=...
+
+trading paper --symbols SPY --dry-run           # live bars, simulated fills
+trading paper --symbols SPY,QQQ --strategy momentum_rotation --sizing percent --percent 50
+trading paper --config my.yaml --timeframe 15Min --warmup 200
+```
+
+The client only talks to Alpaca's paper endpoint. There is no way to point it at a
+live-money account.
+
+A session runs in four steps:
+
+1. **Pre-flight.** The paper account must be active and hold no positions or open orders in
+   the traded symbols, because the strategy starts flat with a virtual account of
+   `portfolio.starting_cash`.
+2. **Warm-up.** The last `--warmup` completed bars go to the strategy and indicators only,
+   never to the portfolio, so indicators start warm without trading.
+3. **Loop.** Every `--poll` seconds it collects fills for working orders, then runs the bars
+   that completed since the last loop through the pipeline, exactly as a backtest would.
+4. **Stop.** On Ctrl-C, or after `--iterations` loops, it cancels its open orders and prints
+   the session report. Positions are left as they are.
+
+How orders reach the broker:
+
+- Each order carries a client order ID, so a retried request never places it twice.
+- One order per symbol is in flight at a time. A waiting order is resized for fills that
+  arrived meanwhile, and never grows past what risk approved.
+- Stop-losses and take-profits are checked against each completed bar and sent as market
+  orders once crossed, because Alpaca won't rest both against one position.
+- With daily bars, a bar completes at midnight New York time and Alpaca queues the market
+  order for the next open, matching the backtest's next-open fills.
+- `--dry-run` runs the backtest's execution simulator on the live bars and sends nothing.
+  `--feed` picks Alpaca's free `iex` data (the default) or paid `sip` data.
+
+Each session is stored in SQLite as a run of kind `paper`.
 
 ## Configuration
 
@@ -234,22 +459,23 @@ flags. [`config/default.yaml`](config/default.yaml) lists every key with its def
 comments.
 
 ```yaml
-simulation:  { symbol: AAPL, data_source: synthetic, n_bars: 252, seed: 42 }
-strategy:    { type: ma_crossover, fast_period: 5, slow_period: 20 }
-order_manager: { quantity: 100, allow_short: false }
-execution:   { slippage_bps: 1.0, commission_per_share: 0.01 }
-risk:        { max_position: 500, max_drawdown_pct: 10.0 }
-portfolio:   { starting_cash: 100000.0 }
-metrics:     { periods_per_year: null, risk_free_rate: 0.0 }  # null = infer from interval
-persistence: { enabled: true, db_path: trading.db }
+simulation:    { symbols: [AAPL], data_source: synthetic, n_bars: 252, seed: 42 }
+strategy:      { type: ma_crossover, fast_period: 5, slow_period: 20 }
+order_manager: { sizing: fixed, quantity: 100, allow_short: false, order_type: market }
+execution:     { slippage_bps: 1.0, commission_per_share: 0.01, max_volume_pct: null }
+risk:          { max_position: 500, max_gross_leverage: 2.0, max_drawdown_pct: 10.0 }
+exits:         { stop_loss_pct: null, take_profit_pct: null }
+portfolio:     { starting_cash: 100000.0 }
+metrics:       { periods_per_year: null, risk_free_rate: 0.0 }  # null = infer from interval
+persistence:   { enabled: true, db_path: trading.db }
 ```
 
 The config is validated: unknown keys, wrong types and inconsistent values are rejected
 with their location and a suggestion:
 
 ```text
-$ trading-backtest --config bad.yaml
-trading-backtest: error: strategy.type: unknown strategy 'rsii' (did you mean 'rsi'?) ...
+$ trading --config bad.yaml
+trading: error: strategy.type: unknown strategy 'rsii' (did you mean 'rsi'?) ...
 ```
 
 ## Metrics
@@ -260,28 +486,35 @@ Metrics are computed on the per-bar equity curve, annualised with `periods_per_y
 | Metric | Definition |
 |---|---|
 | Total return / CAGR | Final over starting equity; CAGR compounds over `bars / periods_per_year` years |
+| Buy & hold | Equal-weight buy-and-hold of every symbol, first close to last close |
 | Volatility | Sample std. dev. of per-bar returns × √periods_per_year |
 | Sharpe / Sortino | Mean excess return over std. dev. (Sortino: downside deviation only), annualised |
 | Max drawdown | Deepest peak-to-trough fall, and the longest stretch spent below a prior peak |
 | Calmar | CAGR / max drawdown |
 | Round trips / win rate | Trades from flat to flat (flips split into two), net of commission |
 | Profit factor | Gross profit / gross loss over round trips |
-| Exposure | Share of bars holding a position |
-| Buy & hold | First-to-last close of the instrument, as a benchmark |
+| Exposure | Share of bars with any open position |
+| Turnover | Traded notional / average equity |
+| Risk vetoes | Orders the risk manager refused |
+
+Portfolio runs add a per-symbol breakdown: net P&L, round trips, win rate, fills and the
+symbol's own buy-and-hold return.
 
 ## Persistence
 
 Each run writes to SQLite (`--db PATH`, `--no-db` to disable). The `runs` table holds the
-config and final report as JSON. Every other table holds one event type, keyed by `run_id`.
-A run is a single transaction, so a crash leaves nothing behind.
+config and final report as JSON, and its `kind` column says whether the run was a
+`backtest` or a `paper` session. Every other event table is keyed by `run_id`. A backtest
+is a single transaction, so a crash leaves nothing behind; a paper session commits as it
+goes. Sweeps and walk-forward runs go to the `sweeps` and `sweep_results` tables.
 
 ```sql
 -- Compare runs
-SELECT run_id, strategy, json_extract(report_json, '$.sharpe_ratio') AS sharpe
+SELECT run_id, kind, strategy, json_extract(report_json, '$.sharpe_ratio') AS sharpe
 FROM runs ORDER BY started_at DESC;
 
 -- Fills of the latest run
-SELECT timestamp, direction, quantity, fill_price FROM fills
+SELECT timestamp, symbol, direction, quantity, fill_price FROM fills
 WHERE run_id = (SELECT run_id FROM runs ORDER BY started_at DESC LIMIT 1);
 ```
 
@@ -297,47 +530,57 @@ Without `make`: `ruff check . && ruff format --check . && mypy && pytest --cov`.
 
 The tests aim at the properties a backtest must not violate, not just per-unit behaviour:
 
-- **Causality.** No fill is earlier than its order, orders fill at the next bar's open, and
-  the strategy never sees future bars.
+- **Causality.** No fill is earlier than its order, orders fill on a later bar, and the
+  strategy never sees future bars.
 - **Accounting invariants.** On every bar of every strategy (long-only and long/short),
-  `equity == cash + position × close`. Cash reconciles exactly with the fill history.
+  `equity == cash + Σ position × close`. Cash reconciles exactly with the fill history.
 - **Property-based tests** ([Hypothesis](https://hypothesis.readthedocs.io)). For random
   fill sequences, realized + unrealized P&L equals the cash-flow P&L.
 - **Reference values.** RSI matches Wilder's published worked example.
-- **Regression tests** for each bug fixed in 0.2.0 (see the [changelog](CHANGELOG.md)).
+- **Paper trading end to end** against a fake broker and a clock that moves only when the
+  trader sleeps, so multi-day sessions run in milliseconds.
+- **Regression tests** for each bug fix listed in the [changelog](CHANGELOG.md).
 
 ### Layout
 
 ```text
 src/trading/
-├── backtest/engine.py         # wiring and the bar-by-bar event loop
+├── backtest/engine.py         # pipeline wiring and the slice-by-slice event loop
 ├── bus/event_bus.py           # FIFO, breadth-first pub/sub
 ├── events/types.py            # every event type
-├── market_data/               # Feed protocol, synthetic GBM, CSV, Yahoo Finance
-├── signal/                    # Strategy base, indicators, MA crossover, RSI, random, registry
-├── order_manager/manager.py   # target-position order sizing
-├── risk/manager.py            # position limit and drawdown breaker
-├── execution/simulator.py     # next-open fills, slippage, commission
-├── portfolio/                 # Position accounting, PositionBook, PortfolioTracker
+├── market_data/               # feeds (synthetic, CSV, Yahoo), slice merging, shared state
+├── signal/                    # strategy bases, indicators, built-in strategies, registry
+├── order_manager/             # target-position sizing, protective exits
+├── risk/manager.py            # pre-trade limits
+├── execution/simulator.py     # fills from OHLCV bars: order types, slippage, volume caps
+├── portfolio/                 # position accounting, PortfolioTracker
 ├── metrics/                   # pure stats, round-trip trades, report
-├── persistence/sqlite_writer.py
+├── research/                  # parameter grids, sweeps, walk-forward
+├── live/                      # Alpaca client, broker execution, paper trader
+├── persistence/               # SQLite schema, run and sweep storage
 ├── visualization/chart.py
 ├── logger/handler.py
 ├── config.py                  # typed, validated configuration
-└── cli.py                     # trading-backtest
+└── cli.py                     # the trading command
 ```
 
 ## Limitations
 
 These are deliberate scope limits, not oversights:
 
-- One symbol per run (components are keyed by symbol, but the engine feeds a single stream).
-- Market orders only, filled in full at the next open. No limit orders, partial fills or
-  volume/liquidity constraints.
-- No margin, borrow costs or interest on cash.
+- Bars only: no tick data or order book. Fills are inferred from OHLC bars, so the order of
+  events within a bar is assumed (stops before take-profits).
+- No margin model, borrow fees or interest on cash. Leverage is capped by
+  `max_gross_leverage`, not by buying power.
 - The synthetic calendar skips weekends but not market holidays.
-- Yahoo Finance data is split/dividend-adjusted (`auto_adjust=True`) and unofficial. Use CSV
-  for data you control.
+- Yahoo Finance data is split/dividend-adjusted and unofficial. Use CSV for data you
+  control.
+- Paper trading starts flat and waits for the strategy's next signal after warm-up, so
+  buy-and-hold never enters. Protective exits act only on completed bars and only while the
+  trader runs, and a restarted trader does not resume an earlier session.
+- Alpaca bars are unadjusted, so a split during warm-up or a session distorts indicators.
+
+The [roadmap](ROADMAP.md) tracks what comes next.
 
 ## License
 

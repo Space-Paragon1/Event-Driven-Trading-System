@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import sqlite3
+import tomllib
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -94,7 +95,18 @@ def test_invalid_choice_is_rejected_by_argparse() -> None:
 def test_version(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
         main(["--version"])
-    assert __version__ in capsys.readouterr().out
+    assert capsys.readouterr().out.strip() == f"trading {__version__}"
+
+
+def test_package_metadata_matches_the_code() -> None:
+    pyproject = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())
+    project = pyproject["project"]
+    assert project["version"] == __version__
+    # `trading-backtest` was the command's name before 0.3.0 and stays as an alias.
+    assert project["scripts"] == {
+        "trading": "trading.cli:main",
+        "trading-backtest": "trading.cli:main",
+    }
 
 
 # --------------------------------------------------------------------------- trading flags

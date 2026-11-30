@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "event-driven-trading-system"
-version = "0.2.0"
+version = "0.3.0"
 description = "A causal, event-driven backtesting engine with risk management, realistic execution and rich performance analytics."
 readme = "README.md"
 license = "MIT"
@@ -43,7 +43,8 @@ dev = [
 ]
 
 [project.scripts]
-trading-backtest = "trading.cli:main"
+trading = "trading.cli:main"
+trading-backtest = "trading.cli:main"  # name before 0.3.0, kept as an alias
 
 [tool.setuptools.packages.find]
 where = ["src"]
