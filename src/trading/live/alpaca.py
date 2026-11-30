@@ -71,7 +71,10 @@ def urllib_transport(
         with urllib.request.urlopen(request, timeout=30) as response:
             return int(response.status), response.read()
     except urllib.error.HTTPError as exc:
-        return exc.code, exc.read()
+        try:
+            return exc.code, exc.read()
+        finally:
+            exc.close()  # an error response holds the connection open until closed
 
 
 @dataclass(frozen=True)

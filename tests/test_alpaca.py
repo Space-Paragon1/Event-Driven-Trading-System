@@ -441,11 +441,15 @@ def test_urllib_transport_returns_status_and_body(monkeypatch: pytest.MonkeyPatc
     assert (seen[0].get_method(), seen[0].data, seen[0].get_header("X-a")) == ("POST", b"{}", "1")
 
 
-def test_urllib_transport_returns_http_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_urllib_transport_returns_and_closes_http_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = io.BytesIO(b'{"message": "gone"}')
+    raised: list[urllib.error.HTTPError] = []  # keeps the error alive: no implicit cleanup
+
     def urlopen(request: urllib.request.Request, timeout: float) -> _Response:
-        raise urllib.error.HTTPError(
-            request.full_url, 404, "Not Found", Message(), io.BytesIO(b'{"message": "gone"}')
-        )
+        raised.append(urllib.error.HTTPError(request.full_url, 404, "Not Found", Message(), body))
+        raise raised[0]
 
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
     assert urllib_transport("GET", "https://x.test/a", {}, None) == (404, b'{"message": "gone"}')
+    # Closed explicitly, not by the garbage collector (which Python 3.14 warns about).
+    assert body.closed
