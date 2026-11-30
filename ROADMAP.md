@@ -40,8 +40,8 @@ each release phase brings the README and changelog up to date with everything be
 | 2. Portfolio realism | 0.3.0 | Done |
 | 3. Research tools | 0.3.0 | Done |
 | 4. Paper trading | 0.3.0 | Done |
-| 5. Release 0.3.0 | 0.3.0 | **In progress** |
-| 6. Paper trading as a service | 0.4.0 | Not started |
+| 5. Release 0.3.0 | 0.3.0 | Done |
+| 6. Paper trading as a service | 0.4.0 | **In progress** |
 | 7. Simulation realism | 0.5.0 | Not started |
 | 8. Research evidence | 0.5.0 | Not started |
 | 9. Docs and distribution | 1.0.0 | Not started |
@@ -113,7 +113,7 @@ each release phase brings the README and changelog up to date with everything be
 - [x] README covers phases 2 to 4, with an up-to-date Limitations section
 - [x] Changelog entry for 0.3.0
 - [x] Tags `v0.1.0` and `v0.2.0` created (the changelog already links to them)
-- [ ] Pushed to `main` with CI green, tagged `v0.3.0`, GitHub release published
+- [x] Pushed to `main` with CI green, tagged `v0.3.0`, GitHub release published
 
 ## Phase 6: Paper trading as a service (0.4.0)
 
