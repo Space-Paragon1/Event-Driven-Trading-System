@@ -88,6 +88,44 @@ def test_open_orders_are_cancelled_when_the_trader_stops() -> None:
     assert result.positions == {"AAPL": 0}
 
 
+def test_protective_exits_rest_at_the_broker_and_outlive_the_session(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    broker, clock = _world()
+    broker.fill_on_submit = 100.0
+    config = _config(**{"exits.stop_loss_pct": 5.0, "exits.take_profit_pct": 10.0})
+    with caplog.at_level("INFO", logger="trading.live.execution"):
+        result = _trader(broker, clock, config, max_iterations=2).run()
+    assert [(o["order_type"], o["quantity"]) for o in broker.submitted] == [
+        ("market", 100),
+        ("oco", 100),
+    ]
+    oco = broker.submitted[1]
+    assert (oco["side"], oco["stop_price"], oco["limit_price"]) == ("sell", 95.0, 110.0)
+    assert result.positions == {"AAPL": 100}
+    assert broker.open_in("AAPL") == ["b2", "b2-sl"]  # still protecting the position
+    assert "Left 2 protective order(s) resting" in caplog.text
+
+
+def test_a_stop_filled_at_the_broker_closes_the_position() -> None:
+    broker, clock = _world()
+    broker.fill_on_submit = 100.0
+    config = _config(**{"exits.stop_loss_pct": 5.0, "strategy.type": "buy_and_hold"})
+    trader = _trader(broker, clock, config, strategy=None, max_iterations=3)
+
+    def sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        if broker.open_in("AAPL") == ["b2"]:
+            broker.set("b2", status="filled", filled=100, avg=94.5)  # stopped out overnight
+
+    trader._sleep = sleep
+    result = trader.run()
+    assert [o["order_type"] for o in broker.submitted] == ["market", "stop"]
+    assert result.positions == {"AAPL": 0}
+    assert result.report is not None
+    assert result.report.total_trades == 1
+
+
 def test_dry_run_simulates_fills_and_sends_nothing() -> None:
     broker, clock = _world()
     broker.positions = [BrokerPosition("AAPL", 5, 1.0)]  # pre-flight is skipped

@@ -158,7 +158,12 @@ def test_open_orders_are_filtered_by_symbol() -> None:
     client, transport, _ = _client((200, [ORDER]))
     (order,) = client.list_open_orders(["AAPL", "MSFT"])
     assert order.id == "b-1"
-    assert transport.query() == {"status": "open", "limit": "500", "symbols": "AAPL,MSFT"}
+    assert transport.query() == {
+        "status": "open",
+        "limit": "500",
+        "symbols": "AAPL,MSFT",
+        "nested": "true",
+    }
 
 
 # --------------------------------------------------------------------------- orders
@@ -220,6 +225,76 @@ def test_retried_submit_that_already_landed_returns_the_existing_order() -> None
     assert sleeps == [1.0]
     assert transport.path() == "/v2/orders:by_client_order_id"
     assert transport.query() == {"client_order_id": "s1-O000001"}
+
+
+OCO = {
+    **ORDER,
+    "id": "tp-1",
+    "side": "sell",
+    "type": "limit",
+    "order_class": "oco",
+    "legs": [{**ORDER, "id": "sl-1", "side": "sell", "type": "stop"}],
+}
+
+
+def _submit_oco(client: AlpacaClient) -> tuple[BrokerOrder, BrokerOrder]:
+    return client.submit_oco(
+        symbol="AAPL",
+        side="sell",
+        quantity=100,
+        take_profit=110.004,
+        stop_price=95.126,
+        client_order_id="s1-X000002",
+    )
+
+
+def test_submit_oco_sends_one_exit_with_both_legs() -> None:
+    client, transport, _ = _client((200, OCO))
+    take_profit, stop = _submit_oco(client)
+    assert (take_profit.id, take_profit.order_type) == ("tp-1", "limit")
+    assert (stop.id, stop.order_type) == ("sl-1", "stop")
+    assert json.loads(transport.calls[0][3] or b"") == {
+        "symbol": "AAPL",
+        "qty": "100",
+        "side": "sell",
+        "type": "limit",
+        "time_in_force": "gtc",
+        "client_order_id": "s1-X000002",
+        "order_class": "oco",
+        "take_profit": {"limit_price": "110.0"},
+        "stop_loss": {"stop_price": "95.13"},
+    }
+
+
+def test_oco_legs_missing_from_the_response_are_looked_up() -> None:
+    bare = {k: v for k, v in OCO.items() if k != "legs"}
+    other = {**ORDER, "id": "unrelated"}
+    client, transport, _ = _client((200, bare), (200, [other, OCO]))
+    _, stop = _submit_oco(client)
+    assert stop.id == "sl-1"
+    assert transport.path() == "/v2/orders"
+    assert transport.query()["nested"] == "true"
+
+
+def test_retried_oco_that_already_landed_returns_the_existing_order() -> None:
+    client, transport, _ = _client((422, {"message": "client_order_id must be unique"}), (200, OCO))
+    take_profit, stop = _submit_oco(client)
+    assert (take_profit.id, stop.id) == ("tp-1", "sl-1")
+    assert transport.path() == "/v2/orders:by_client_order_id"
+
+
+def test_oco_without_a_stop_leg_is_cancelled_and_raises() -> None:
+    bare = {k: v for k, v in OCO.items() if k != "legs"}
+    client, transport, _ = _client((200, bare), (200, []), (204, b""))
+    with pytest.raises(BrokerError, match="stop leg"):
+        _submit_oco(client)
+    assert (transport.calls[-1][0], transport.path()) == ("DELETE", "/v2/orders/tp-1")
+
+
+def test_other_oco_errors_are_raised() -> None:
+    client, _, _ = _client((403, {"message": "insufficient qty available"}))
+    with pytest.raises(BrokerError, match="insufficient qty"):
+        _submit_oco(client)
 
 
 def test_other_validation_errors_are_raised() -> None:

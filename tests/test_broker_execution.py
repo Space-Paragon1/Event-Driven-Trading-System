@@ -414,6 +414,213 @@ def test_protective_exit_cancels_a_working_entry_order_first() -> None:
     assert reasons["ADD"] == "cancelled to make way for a protective exit"
 
 
+# --------------------------------------------------------------------------- resting exits
+
+
+def _take_profit(qty: int = 100, limit: float = 110.0, order_id: str = "X2") -> ApprovedOrderEvent:
+    return approved(
+        SELL, qty, order_id=order_id, order_type=LIMIT, limit_price=limit, reduce_only=True
+    )
+
+
+def _protected(
+    qty: int = 100,
+) -> tuple[EventBus, FakeBroker, BrokerExecution, Capture]:
+    """Long *qty* with a stop-loss and take-profit resting at the broker as one OCO order."""
+    bus, broker, execution, cap = _setup()
+    _long(bus, broker, execution, qty)
+    _send(bus, _stop(), _take_profit())
+    execution.sync()
+    bus.run()
+    return bus, broker, execution, cap
+
+
+def test_stop_and_take_profit_rest_as_one_oco_order() -> None:
+    _, broker, execution, _ = _protected()
+    oco = broker.submitted[-1]
+    assert (oco["order_type"], oco["side"], oco["quantity"]) == ("oco", "sell", 100)
+    assert (oco["limit_price"], oco["stop_price"], oco["time_in_force"]) == (110.0, 95.0, "gtc")
+    assert oco["client_order_id"] == "s1-X2"
+    assert execution.resting_orders("AAPL") == ["X1", "X2"]
+    assert broker.open_in("AAPL") == ["b2", "b2-sl"]
+
+
+def test_a_single_protective_order_rests_as_a_plain_order() -> None:
+    bus, broker, execution, _ = _setup()
+    _long(bus, broker, execution, 60)
+    _send(bus, _stop(qty=100))
+    execution.sync()
+    rest = broker.submitted[-1]
+    assert (rest["order_type"], rest["quantity"], rest["stop_price"]) == ("stop", 60, 95.0)
+    assert rest["time_in_force"] == "gtc"
+    assert execution.resting_orders() == ["X1"]
+
+
+def test_resting_exits_are_not_watched_locally() -> None:
+    bus, broker, _, _ = _protected()
+    bus.publish(bar(90.0, 1, low=89.0))  # through the stop: the broker handles it
+    bus.run()
+    assert len(broker.submitted) == 2
+
+
+def test_a_filled_leg_is_reported_and_the_other_cancelled() -> None:
+    bus, broker, execution, cap = _protected()
+    broker.set("b2-sl", status="filled", filled=100, avg=94.9)
+    _poll(bus, execution)
+    (stop_fill,) = [f for f in cap[FillEvent] if f.order_id == "X1"]
+    assert (stop_fill.direction, stop_fill.quantity, stop_fill.fill_price) == (SELL, 100, 94.9)
+    assert [(e.order_id, e.reason) for e in cap[OrderCancelledEvent]] == [
+        ("X2", "canceled by broker")
+    ]
+    assert execution.position("AAPL") == 0
+    assert execution.working_orders == 0
+
+
+def test_a_new_order_takes_resting_exits_off_the_broker_first() -> None:
+    bus, broker, execution, cap = _protected()
+    _send(bus, approved(SELL, 40, order_id="TRIM"))
+    assert sorted(broker.cancelled) == ["b2", "b2-sl"]
+    assert broker.submitted[-1]["client_order_id"] == "s1-TRIM"
+    assert execution.resting_orders() == []
+    assert cap[OrderCancelledEvent] == []  # still protective, now watched here
+
+    execution.sync()  # nothing rests while TRIM is working
+    assert len(broker.submitted) == 3
+    broker.set("b3", status="filled", filled=40, avg=101.0)
+    _poll(bus, execution)
+    execution.sync()
+    oco = broker.submitted[-1]
+    assert (oco["order_type"], oco["quantity"]) == ("oco", 60)  # capped at the position left
+
+
+def test_exits_are_watched_locally_while_another_order_works() -> None:
+    bus, broker, _, _ = _protected()
+    _send(bus, approved(BUY, 50, order_id="ADD", order_type=LIMIT, limit_price=99.0))
+    bus.publish(bar(90.0, 1, low=89.0))  # the stop is crossed while ADD works
+    bus.run()
+    assert broker.cancelled[-1] == "b3"  # ADD makes way for the exit
+    exit_order = broker.submitted[-1]
+    assert (exit_order["client_order_id"], exit_order["order_type"]) == ("s1-X1", "market")
+
+
+def test_cancelling_a_resting_exit_waits_for_the_broker() -> None:
+    bus, broker, execution, cap = _protected()
+    broker.cancel_status = "pending_cancel"
+    for order_id in ("X1", "X2"):
+        bus.publish(
+            CancelOrderEvent(
+                symbol="AAPL", timestamp=NOW, order_id=order_id, reason="position changed"
+            )
+        )
+    bus.run()
+    assert cap[OrderCancelledEvent] == []
+    broker.set("b2", status="canceled")
+    broker.set("b2-sl", status="canceled")
+    _poll(bus, execution)
+    assert {(e.order_id, e.reason) for e in cap[OrderCancelledEvent]} == {
+        ("X1", "position changed"),
+        ("X2", "position changed"),
+    }
+
+
+def test_a_cancel_during_an_unrest_finishes_the_order() -> None:
+    bus, broker, execution, cap = _protected()
+    broker.cancel_status = "pending_cancel"
+    _send(bus, approved(SELL, 40, order_id="TRIM"))  # takes the exits off the broker
+    _cancel(bus, "X1", reason="position changed")
+    _cancel(bus, "X2", reason="position changed")
+    broker.set("b2", status="canceled")
+    broker.set("b2-sl", status="canceled")
+    _poll(bus, execution)
+    assert {e.order_id for e in cap[OrderCancelledEvent]} == {"X1", "X2"}
+    assert broker.submitted[-1]["client_order_id"] == "s1-TRIM"
+
+
+def test_exits_the_broker_refuses_are_watched_locally() -> None:
+    bus, broker, execution, _ = _setup()
+    _long(bus, broker, execution)
+    _send(bus, _stop())
+    broker.reject_next = BrokerError("stop price must be below the market", 422)
+    execution.sync()
+    execution.sync()  # not retried
+    assert len(broker.submitted) == 1
+    bus.publish(bar(90.0, 1, low=89.0))
+    bus.run()
+    assert broker.submitted[-1]["order_type"] == "market"
+
+
+@pytest.mark.parametrize(("status", "retried"), [("expired", True), ("rejected", False)])
+def test_a_resting_exit_the_broker_drops_returns_here(status: str, retried: bool) -> None:
+    bus, broker, execution, cap = _protected()
+    broker.set("b2", status=status)
+    broker.set("b2-sl", status=status)
+    _poll(bus, execution)
+    assert cap[OrderCancelledEvent] == []
+    assert execution.resting_orders() == []
+    execution.sync()
+    assert (broker.submitted[-1]["order_type"] == "oco" and len(broker.submitted) == 3) is retried
+
+
+def test_resting_exit_without_a_position_is_cancelled() -> None:
+    bus, broker, execution, cap = _setup()
+    _send(bus, _stop())
+    execution.sync()
+    bus.run()
+    assert broker.submitted == []
+    assert cap[OrderCancelledEvent][0].reason == "reduce-only: no position left to reduce"
+
+
+def test_shutdown_leaves_exits_resting_and_cancels_the_rest(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    bus, broker, execution, cap = _setup()
+    _long(bus, broker, execution)
+    _send(bus, _stop(), _take_profit())  # not rested yet
+    _send(bus, approved(BUY, 50, order_id="MSFT-1", symbol="MSFT"))
+    with caplog.at_level("INFO", logger="trading.live.execution"):
+        execution.shutdown("trader stopped")
+    bus.run()
+    assert [e.order_id for e in cap[OrderCancelledEvent]] == ["MSFT-1"]
+    assert execution.resting_orders() == ["X1", "X2"]
+    assert broker.open_in("AAPL") == ["b3", "b3-sl"]
+    assert "Left 2 protective order(s) resting" in caplog.text
+
+
+def test_shutdown_warns_about_exits_it_could_not_rest(caplog: pytest.LogCaptureFixture) -> None:
+    bus, broker, execution, _ = _setup()
+    _long(bus, broker, execution)
+    _send(bus, approved(BUY, 50, order_id="ADD", order_type=LIMIT, limit_price=99.0), _stop())
+    broker.cancel_status = "pending_cancel"  # ADD's cancel never completes
+    bus.publish(bar(90.0, 1, low=89.0))  # the stop is crossed and waits for ADD to go
+    bus.run()
+    with caplog.at_level("WARNING", logger="trading.live.execution"):
+        execution.shutdown("trader stopped")
+    assert "for AAPL could not be placed" in caplog.text
+    assert broker.submitted[-1]["client_order_id"] == "s1-ADD"  # no exit was sent
+
+
+def test_an_exit_added_later_rests_together_with_the_resting_one() -> None:
+    bus, broker, execution, _ = _setup()
+    _long(bus, broker, execution)
+    _send(bus, _stop())
+    execution.sync()  # the stop rests alone
+    _send(bus, _take_profit())
+    execution.sync()  # takes the stop down to rest both as one order
+    assert broker.cancelled == ["b2"]
+    _poll(bus, execution)
+    execution.sync()
+    assert broker.submitted[-1]["order_type"] == "oco"
+    assert execution.resting_orders() == ["X1", "X2"]
+
+
+def test_cancel_all_cancels_resting_exits_too() -> None:
+    bus, broker, execution, cap = _protected()
+    execution.cancel_all("kill switch")
+    bus.run()
+    assert broker.open_in("AAPL") == []
+    assert {e.order_id for e in cap[OrderCancelledEvent]} == {"X1", "X2"}
+
+
 # --------------------------------------------------------------------------- with the pipeline
 
 

@@ -452,7 +452,8 @@ A session runs in four steps:
 3. **Loop.** Every `--poll` seconds it collects fills for working orders, then runs the bars
    that completed since the last loop through the pipeline, exactly as a backtest would.
 4. **Stop.** On Ctrl-C, or after `--iterations` loops, it cancels its open orders and prints
-   the session report. Positions are left as they are.
+   the session report. Positions are left as they are, and so are their stop-losses and
+   take-profits resting at the broker, which keep protecting them while the trader is down.
 
 How orders reach the broker:
 
@@ -462,8 +463,13 @@ How orders reach the broker:
 - If a cancelled order fills further before the cancel takes effect, the order manager
   orders the difference back to the target once its replacement has finished, through the
   usual risk checks.
-- Stop-losses and take-profits are checked against each completed bar and sent as market
-  orders once crossed, because Alpaca won't rest both against one position.
+- Stop-losses and take-profits rest at Alpaca, so they act within a bar and while the
+  trader is down. A stop and a take-profit for one position go as a single
+  one-cancels-other (OCO) order: when one fills, Alpaca cancels the other.
+- Alpaca holds the shares behind a resting exit, so while another order for the symbol is
+  working, its exits come off the broker and are checked against each completed bar
+  instead (once crossed, they exit at market). They rest again once the symbol is quiet.
+  Exits Alpaca refuses are checked on completed bars for the rest of the session.
 - With daily bars, a bar completes at midnight New York time and Alpaca queues the market
   order for the next open, matching the backtest's next-open fills.
 - `--dry-run` runs the backtest's execution simulator on the live bars and sends nothing.
@@ -595,8 +601,9 @@ These are deliberate scope limits, not oversights:
 - The synthetic calendar skips weekends but not market holidays.
 - Yahoo Finance data is split/dividend-adjusted and unofficial. Use CSV for data you
   control.
-- Protective exits in paper trading act only on completed bars and only while the trader
-  runs, and a restarted trader does not resume an earlier session.
+- A restarted paper trader does not resume an earlier session: it refuses to start while
+  the account holds positions or open orders in its symbols, including exits it left
+  resting.
 - Alpaca bars are unadjusted, so a split during warm-up or a session distorts indicators.
 
 The [roadmap](ROADMAP.md) tracks what comes next.

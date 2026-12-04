@@ -124,6 +124,8 @@ class BrokerOrder:
     filled_quantity: int
     filled_avg_price: float | None
     filled_at: datetime | None
+    order_type: str = ""  # market | limit | stop | ...
+    legs: tuple[BrokerOrder, ...] = ()  # the other orders of a multi-leg order (OCO)
 
     @property
     def terminal(self) -> bool:
@@ -142,6 +144,8 @@ class BrokerOrder:
             filled_quantity=_int(data.get("filled_qty")),
             filled_avg_price=float(avg) if avg not in (None, "") else None,
             filled_at=parse_time(data["filled_at"]) if data.get("filled_at") else None,
+            order_type=str(data.get("type") or data.get("order_type") or ""),
+            legs=tuple(cls.from_json(leg) for leg in data.get("legs") or ()),
         )
 
 
@@ -199,7 +203,8 @@ class AlpacaClient:
         ]
 
     def list_open_orders(self, symbols: Sequence[str]) -> list[BrokerOrder]:
-        params = {"status": "open", "limit": "500", "symbols": ",".join(symbols)}
+        """Open orders in *symbols*; the legs of a multi-leg order are nested under it."""
+        params = {"status": "open", "limit": "500", "symbols": ",".join(symbols), "nested": "true"}
         data = self._request("GET", PAPER_URL, "/v2/orders", params)
         return [BrokerOrder.from_json(o) for o in data]
 
@@ -236,6 +241,56 @@ class AlpacaClient:
                 return self.get_order_by_client_id(client_order_id)
             raise
         return BrokerOrder.from_json(data)
+
+    def submit_oco(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        quantity: int,
+        take_profit: float,
+        stop_price: float,
+        client_order_id: str,
+        time_in_force: str = "gtc",
+    ) -> tuple[BrokerOrder, BrokerOrder]:
+        """Submit a one-cancels-other exit for an open position: a take-profit and a stop.
+
+        Returns the take-profit limit order (the group's parent) and the
+        stop-loss leg. When either fills, the broker cancels the other.
+        """
+        body: dict[str, Any] = {
+            "symbol": symbol,
+            "qty": str(quantity),
+            "side": side,
+            "type": "limit",
+            "time_in_force": time_in_force,
+            "client_order_id": client_order_id,
+            "order_class": "oco",
+            "take_profit": {"limit_price": str(tick_round(take_profit))},
+            "stop_loss": {"stop_price": str(tick_round(stop_price))},
+        }
+        try:
+            parent = BrokerOrder.from_json(
+                self._request("POST", PAPER_URL, "/v2/orders", body=body)
+            )
+        except BrokerError as exc:
+            if exc.status == 422 and "client_order_id" in str(exc):
+                parent = self.get_order_by_client_id(client_order_id)
+            else:
+                raise
+        stop = _stop_leg(parent) or _stop_leg(self._nested(parent))
+        if stop is None:
+            self.cancel_order(parent.id)
+            raise BrokerError(f"the broker did not report the stop leg of OCO order {parent.id}")
+        return parent, stop
+
+    def _nested(self, order: BrokerOrder) -> BrokerOrder:
+        """*order* as listed with its legs (some responses omit them)."""
+        params = {"status": "all", "limit": "100", "symbols": order.symbol, "nested": "true"}
+        for data in self._request("GET", PAPER_URL, "/v2/orders", params):
+            if str(data.get("id")) == order.id:
+                return BrokerOrder.from_json(data)
+        return order
 
     def get_order(self, order_id: str) -> BrokerOrder:
         return BrokerOrder.from_json(self._request("GET", PAPER_URL, _order_path(order_id)))
@@ -339,6 +394,10 @@ class AlpacaClient:
 
 
 # --------------------------------------------------------------------------- helpers
+
+
+def _stop_leg(order: BrokerOrder) -> BrokerOrder | None:
+    return next((leg for leg in order.legs if leg.order_type in ("stop", "stop_limit")), None)
 
 
 def _order_path(order_id: str) -> str:

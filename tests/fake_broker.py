@@ -58,6 +58,10 @@ class FakeBroker:
     ``fill_price`` to fill every working order the next time it is fetched.
     Bars are served from ``bars`` up to the requested ``end``, so bars "in the
     future" of the clock stay hidden.
+
+    Like Alpaca, it refuses a second open order in a symbol (the shares are
+    held, or it would be a wash trade); the legs of one OCO order count as
+    one. Filling or cancelling one leg of an OCO order cancels the other.
     """
 
     def __init__(self, clock: Callable[[], datetime] = lambda: NOW) -> None:
@@ -71,6 +75,7 @@ class FakeBroker:
         self.fill_price: float | None = None  # fill working orders when fetched
         self.fill_on_submit: float | None = None  # fill orders as soon as they arrive
         self.cancel_status = "canceled"  # status a cancel request moves an order to
+        self.groups: dict[str, tuple[str, ...]] = {}  # OCO order id -> ids of its group
 
         self.account = Account(
             status="ACTIVE",
@@ -106,9 +111,7 @@ class FakeBroker:
         limit_price: float | None = None,
         stop_price: float | None = None,
     ) -> BrokerOrder:
-        if self.reject_next is not None:
-            exc, self.reject_next = self.reject_next, None
-            raise exc
+        self._admit(symbol)
         self.submitted.append(
             {
                 "symbol": symbol,
@@ -121,8 +124,63 @@ class FakeBroker:
                 "stop_price": stop_price,
             }
         )
+        order = self._new(f"b{len(self.submitted)}", client_order_id, symbol, side, quantity)
+        if self.fill_on_submit is not None:
+            return self.set(order.id, status="filled", filled=quantity, avg=self.fill_on_submit)
+        return order
+
+    def submit_oco(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        quantity: int,
+        take_profit: float,
+        stop_price: float,
+        client_order_id: str,
+        time_in_force: str = "gtc",
+    ) -> tuple[BrokerOrder, BrokerOrder]:
+        self._admit(symbol)
+        self.submitted.append(
+            {
+                "symbol": symbol,
+                "side": side,
+                "quantity": quantity,
+                "order_type": "oco",
+                "time_in_force": time_in_force,
+                "client_order_id": client_order_id,
+                "limit_price": take_profit,
+                "stop_price": stop_price,
+            }
+        )
+        n = len(self.submitted)
+        tp = self._new(f"b{n}", client_order_id, symbol, side, quantity, "limit")
+        sl = self._new(f"b{n}-sl", f"{client_order_id}-sl", symbol, side, quantity, "stop")
+        self.groups[tp.id] = self.groups[sl.id] = (tp.id, sl.id)
+        return tp, sl
+
+    def open_in(self, symbol: str) -> list[str]:
+        """IDs of orders in *symbol* that the broker is still working."""
+        return [o.id for o in self.orders.values() if o.symbol == symbol and not o.terminal]
+
+    def _admit(self, symbol: str) -> None:
+        if self.reject_next is not None:
+            exc, self.reject_next = self.reject_next, None
+            raise exc
+        if self.open_in(symbol):
+            raise BrokerError(f"insufficient qty available: an order for {symbol} is open", 403)
+
+    def _new(
+        self,
+        order_id: str,
+        client_order_id: str,
+        symbol: str,
+        side: str,
+        quantity: int,
+        order_type: str = "",
+    ) -> BrokerOrder:
         order = BrokerOrder(
-            id=f"b{len(self.submitted)}",
+            id=order_id,
             client_order_id=client_order_id,
             symbol=symbol,
             side=side,
@@ -131,10 +189,9 @@ class FakeBroker:
             filled_quantity=0,
             filled_avg_price=None,
             filled_at=None,
+            order_type=order_type,
         )
         self.orders[order.id] = order
-        if self.fill_on_submit is not None:
-            return self.set(order.id, status="filled", filled=quantity, avg=self.fill_on_submit)
         return order
 
     def get_order(self, order_id: str) -> BrokerOrder:
@@ -151,7 +208,9 @@ class FakeBroker:
         self.cancelled.append(order_id)
         if self.orders[order_id].terminal:
             return False
-        self.set(order_id, status=self.cancel_status)
+        for member in self.groups.get(order_id, (order_id,)):
+            if not self.orders[member].terminal:
+                self.set(member, status=self.cancel_status)
         return True
 
     def set(
@@ -175,6 +234,10 @@ class FakeBroker:
             changes["filled_avg_price"] = avg
         order = dataclasses.replace(order, **changes)
         self.orders[order_id] = order
+        if status == "filled":  # one-cancels-other
+            for member in self.groups.get(order_id, ()):
+                if member != order_id and not self.orders[member].terminal:
+                    self.set(member, status="canceled")
         return order
 
     # ------------------------------------------------------------------ account and data

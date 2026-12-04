@@ -12,6 +12,17 @@ All notable changes to this project are documented here. The format follows
   `feed`), so a paper-trading session is described by one file. The `paper` command's
   options override it, and each stored session records the settings it ran with.
 
+### Changed
+
+- **Paper-trading stop-losses and take-profits rest at Alpaca.** A stop and a take-profit
+  for one position are sent as a single one-cancels-other order, and a lone one as a plain
+  `gtc` stop or limit order, so they act within a bar and while the trader is down. They
+  used to be checked only against completed bars and only while the trader ran. Because
+  Alpaca holds the shares behind a resting exit, exits come off the broker while another
+  order for the symbol works and are checked on completed bars meanwhile; the same applies
+  to exits Alpaca refuses. When the trader stops it still cancels its other orders, but
+  leaves the exits resting to protect the positions it leaves behind.
+
 ### Fixed
 
 - **Strategies started flat after a warm-up and waited for their next signal**, so

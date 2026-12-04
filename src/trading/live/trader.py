@@ -114,7 +114,8 @@ class PaperTrader:
     inside the paper account. To keep the two in step, the trader refuses to
     start while the paper account holds positions or open orders in the
     traded symbols. On exit (``max_iterations`` reached, Ctrl-C or an error)
-    it cancels its open orders; positions are left as they are.
+    it cancels its open orders but leaves protective exits resting at the
+    broker, because positions are left as they are.
 
     With ``dry_run`` the bars are live but fills come from the execution
     simulator, and nothing is sent to the broker.
@@ -244,7 +245,7 @@ class PaperTrader:
         finally:
             if broker_exec is not None:
                 try:
-                    broker_exec.cancel_all("trader stopped")
+                    broker_exec.shutdown("trader stopped")
                     bus.run()
                 except BrokerError as exc:  # pragma: no cover - best effort on the way out
                     log.error("Could not cancel open orders: %s. Check the Alpaca dashboard.", exc)
@@ -337,6 +338,9 @@ class PaperTrader:
                     for timestamp, bars in self._new_slices():
                         _publish_slice(bus, timestamp, bars)
                         traded += 1
+                    if broker_exec is not None:
+                        broker_exec.sync()  # rest new protective orders at the broker
+                        bus.run()
                     if writer is not None:
                         writer.commit()
                     failures = 0

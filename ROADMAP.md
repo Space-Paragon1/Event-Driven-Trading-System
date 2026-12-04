@@ -123,7 +123,7 @@ each release phase brings the README and changelog up to date with everything be
       a warm-up)
 - [x] Late fills on a cancelled order are brought back to the target (the position used to
       drift until the next signal)
-- [ ] Protective exits rest at the broker as one-cancels-other orders, so they act within a
+- [x] Protective exits rest at the broker as one-cancels-other orders, so they act within a
       bar and while the trader is down
 - [ ] Restart-safe: resumes from broker positions and orders without duplicating orders
 - [ ] Market calendar: waits for the open and skips holidays and early closes

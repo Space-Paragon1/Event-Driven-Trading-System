@@ -43,20 +43,35 @@ class Broker(Protocol):
         stop_price: float | None = None,
     ) -> BrokerOrder: ...
 
+    def submit_oco(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        quantity: int,
+        take_profit: float,
+        stop_price: float,
+        client_order_id: str,
+        time_in_force: str = "gtc",
+    ) -> tuple[BrokerOrder, BrokerOrder]: ...
+
     def get_order(self, order_id: str) -> BrokerOrder: ...
 
     def cancel_order(self, order_id: str) -> bool: ...
 
 
 class _State(enum.Enum):
-    LOCAL = "local"  # protective order watched here, not at the broker
-    HELD = "held"  # waiting for the symbol's in-flight order to finish
+    LOCAL = "local"  # protective order watched here on completed bars
+    RESTING = "resting"  # protective order working at the broker
+    HELD = "held"  # waiting for the symbol's other orders to leave the broker
     SUBMITTED = "submitted"
     CANCELLING = "cancelling"
     DONE = "done"  # finished and forgotten; never changes again
 
 
 _IN_FLIGHT = (_State.SUBMITTED, _State.CANCELLING)
+_AT_BROKER = (_State.SUBMITTED, _State.CANCELLING, _State.RESTING)
+_ACTIVE = (_State.HELD, _State.SUBMITTED, _State.CANCELLING)
 
 
 @dataclass
@@ -69,10 +84,16 @@ class _Order:
     avg_price: float = 0.0
     cancel_reason: str = ""
     cancel_sent: bool = False  # the broker accepted the cancel request
+    unrest: bool = False  # cancelling a resting order to watch it here again
+    rest_failed: bool = False  # the broker would not rest it; watched here from now on
 
     @property
     def symbol(self) -> str:
         return self.order.symbol
+
+    @property
+    def remaining(self) -> int:
+        return self.order.quantity - self.filled
 
 
 class BrokerExecution:
@@ -81,24 +102,29 @@ class BrokerExecution:
     It subscribes to the same events as :class:`ExecutionSimulator` and
     publishes the same :class:`FillEvent` and :class:`OrderCancelledEvent`,
     so the rest of the pipeline is unchanged. Broker state is pulled with
-    :meth:`poll`; the paper trader calls it on every loop.
+    :meth:`poll` and protective orders are pushed with :meth:`sync`; the
+    paper trader calls both on every loop.
 
     **One order in flight per symbol.** A new order for a symbol waits until
     the broker has finished with the previous one (filled, cancelled,
     expired or rejected), then is resized for any fills that arrived since
     the order manager sized it, so a cancel-and-replace never overshoots the
     target position. The resized order never exceeds what risk approved;
-    the order manager orders any shortfall separately.
-    This also respects broker rules that reject an order while an
-    opposite-side order on the same symbol is open.
+    the order manager orders any shortfall separately. This also respects
+    broker rules that reject an order while an opposite-side order on the
+    same symbol is open.
 
-    **Protective orders are managed here.** Reduce-only stop-loss and
-    take-profit orders are not sent to the broker (a broker locks shares
-    behind open sell orders, so a stop and a take-profit could not both
-    rest). They are checked against each completed bar, and once crossed are
-    sent as market orders, capped at the position left to close. This is
-    coarser than a resting broker stop: protection only acts on completed
-    bars and only while the trader runs.
+    **Protective orders rest at the broker.** A reduce-only stop-loss and
+    take-profit for the same position are sent as one one-cancels-other
+    (OCO) order, and a single one as a plain stop or limit order, sized to
+    the position left to close. They act within a bar and while the trader
+    is down, and when one fills the broker cancels the other.
+
+    A broker holds the shares behind a resting exit, so while any other
+    order for the symbol is working, its protective orders are taken off the
+    broker and checked here against each completed bar instead; once
+    crossed they exit at market. The same happens if the broker refuses to
+    rest them. :meth:`sync` puts them back once the symbol is quiet.
 
     Commission is taken as zero (Alpaca is commission-free).
 
@@ -142,30 +168,69 @@ class BrokerExecution:
         """Shares held in *symbol* according to the fills received."""
         return self._positions.get(symbol, 0)
 
+    def resting_orders(self, symbol: str | None = None) -> list[str]:
+        """IDs of protective orders resting at the broker (for *symbol*, or all)."""
+        return [
+            r.order.order_id
+            for r in self._orders.values()
+            if r.state is _State.RESTING and symbol in (None, r.symbol)
+        ]
+
     # ------------------------------------------------------------------ public
 
     def poll(self) -> None:
-        """Fetch the state of in-flight orders and publish fills and cancellations.
+        """Fetch the state of orders at the broker and publish fills and cancellations.
 
         A cancel request that failed earlier is sent again first, so a network
         error never leaves an order (and its symbol) stuck.
         """
-        for rec in [r for r in self._orders.values() if r.state in _IN_FLIGHT]:
+        for rec in [r for r in self._orders.values() if r.state in _AT_BROKER]:
             if rec.state is _State.CANCELLING and not rec.cancel_sent:
                 self._send_cancel(rec)
             self._refresh(rec)
         for symbol in {r.symbol for r in self._orders.values() if r.state is _State.HELD}:
             self._dispatch(symbol)
 
+    def sync(self) -> None:
+        """Rest protective orders at the broker for every symbol with nothing else working."""
+        for symbol in sorted({r.symbol for r in self._orders.values() if r.state is _State.LOCAL}):
+            self._sync(symbol)
+
     def cancel_all(self, reason: str) -> None:
-        """Cancel every order (used when the trader stops)."""
+        """Cancel every order, protective ones included."""
         for rec in list(self._orders.values()):
-            if rec.state is _State.SUBMITTED:
-                self._request_cancel(rec, reason)
-            elif rec.state is not _State.CANCELLING:
-                self._finish(rec, reason)
+            self._cancel(rec, reason)
         for rec in [r for r in self._orders.values() if r.state in _IN_FLIGHT]:
             self._refresh(rec)
+
+    def shutdown(self, reason: str) -> None:
+        """Stop trading: cancel working orders but leave protective orders at the broker.
+
+        Positions outlive the session, so their stop-losses and take-profits
+        stay resting to protect them while the trader is down.
+        """
+        for rec in list(self._orders.values()):
+            if not rec.order.reduce_only:
+                self._cancel(rec, reason)
+            elif rec.state is _State.HELD:
+                rec.state = _State.LOCAL  # a crossed exit: rest it instead (it triggers at once)
+        for rec in [r for r in self._orders.values() if r.state in _IN_FLIGHT]:
+            self._refresh(rec)
+        self.sync()
+        resting = self.resting_orders()
+        if resting:
+            log.info(
+                "Left %d protective order(s) resting at the broker: %s",
+                len(resting),
+                ", ".join(resting),
+            )
+        unprotected = sorted({r.symbol for r in self._orders.values() if r.state is _State.LOCAL})
+        if unprotected:
+            log.warning(
+                "Protective orders for %s could not be placed at the broker; "
+                "those positions are unprotected until the trader runs again",
+                ", ".join(unprotected),
+            )
 
     # ------------------------------------------------------------------ handlers
 
@@ -182,20 +247,16 @@ class BrokerExecution:
 
     def _on_approved(self, event: ApprovedOrderEvent) -> None:
         base = self._bases.pop(event.order_id, self._delivered.get(event.symbol, 0))
-        local = event.reduce_only and event.order_type is not OrderType.MARKET
-        self._orders[event.order_id] = _Order(event, _State.LOCAL if local else _State.HELD, base)
-        if not local:
+        protective = event.reduce_only and event.order_type is not OrderType.MARKET
+        state = _State.LOCAL if protective else _State.HELD
+        self._orders[event.order_id] = _Order(event, state, base)
+        if not protective:
             self._dispatch(event.symbol)
 
     def _on_cancel(self, event: CancelOrderEvent) -> None:
         rec = self._orders.get(event.order_id)
-        if rec is None:
-            return
-        reason = event.reason or "cancelled on request"
-        if rec.state is _State.SUBMITTED:
-            self._request_cancel(rec, reason)
-        elif rec.state is not _State.CANCELLING:
-            self._finish(rec, reason)
+        if rec is not None:
+            self._cancel(rec, event.reason or "cancelled on request")
 
     def _on_bar(self, bar: MarketDataEvent) -> None:
         crossed = sorted(
@@ -223,7 +284,7 @@ class BrokerExecution:
     # ------------------------------------------------------------------ order flow
 
     def _dispatch(self, symbol: str) -> None:
-        """Submit the symbol's next held order once nothing else is in flight."""
+        """Submit the symbol's next held order once nothing else is at the broker."""
         while True:
             held = [
                 r for r in self._orders.values() if r.symbol == symbol and r.state is _State.HELD
@@ -232,16 +293,21 @@ class BrokerExecution:
                 return
             held.sort(key=lambda r: not r.order.reduce_only)  # exits first
             rec = held[0]
-            in_flight = [
-                r for r in self._orders.values() if r.symbol == symbol and r.state in _IN_FLIGHT
+            busy = [
+                r for r in self._orders.values() if r.symbol == symbol and r.state in _AT_BROKER
             ]
-            if in_flight:
-                for other in in_flight:
-                    blocks_exit = other.state is _State.SUBMITTED and not other.order.reduce_only
-                    if rec.order.reduce_only and blocks_exit:
+            if busy:
+                for other in busy:
+                    if other.state is _State.RESTING:
+                        self._unrest(other)  # its shares are held: watch it here meanwhile
+                    elif (
+                        rec.order.reduce_only
+                        and other.state is _State.SUBMITTED
+                        and not other.order.reduce_only
+                    ):
                         self._request_cancel(other, "cancelled to make way for a protective exit")
                     self._refresh(other)
-                if any(r.state in _IN_FLIGHT for r in in_flight):
+                if any(r.state in _AT_BROKER for r in busy):
                     return  # wait for the broker; poll() retries
                 continue
 
@@ -256,17 +322,19 @@ class BrokerExecution:
     def _quantity(self, rec: _Order) -> tuple[int, str]:
         order = rec.order
         sign = order.direction.sign
-        position = self.position(order.symbol)
         if order.reduce_only:
-            reducible = abs(position) if position * sign < 0 else 0
-            return min(order.quantity - rec.filled, reducible), (
+            return min(rec.remaining, self._reducible(rec)), (
                 "reduce-only: no position left to reduce"
             )
         # Fills since the order was sized move the target closer or further.
-        wanted = sign * order.quantity - (position - rec.base_position)
+        wanted = sign * order.quantity - (self.position(order.symbol) - rec.base_position)
         if wanted * sign <= 0:
             return 0, "position already reached the order's target"
         return min(abs(wanted), order.quantity), ""
+
+    def _reducible(self, rec: _Order) -> int:
+        position = self.position(rec.symbol)
+        return abs(position) if position * rec.order.direction.sign < 0 else 0
 
     def _submit(self, rec: _Order, quantity: int) -> None:
         order = rec.order
@@ -275,7 +343,7 @@ class BrokerExecution:
         try:
             placed = self.broker.submit_order(
                 symbol=order.symbol,
-                side="buy" if order.direction.sign > 0 else "sell",
+                side=_side(rec),
                 quantity=quantity,
                 order_type=order_type,
                 time_in_force=order.time_in_force.value.lower(),
@@ -298,13 +366,110 @@ class BrokerExecution:
         )
         rec.broker_id = placed.id
         rec.state = _State.SUBMITTED
-        if quantity < order.quantity - rec.filled:
-            rec.cancel_reason = "reduced: the position changed while the order waited"
         self._apply(rec, placed)
+
+    # ------------------------------------------------------------------ protective orders
+
+    def _sync(self, symbol: str) -> None:
+        recs = [r for r in self._orders.values() if r.symbol == symbol]
+        if any(r.state in _ACTIVE for r in recs):
+            return  # another order, or a cancel, is working: the shares are spoken for
+        local = [r for r in recs if r.state is _State.LOCAL and not r.rest_failed]
+        if not local:
+            return
+        resting = [r for r in recs if r.state is _State.RESTING]
+        if resting:
+            for rec in resting:  # rest them all together once these are off the broker
+                self._unrest(rec)
+            return
+        stops = [r for r in local if r.order.order_type is OrderType.STOP]
+        limits = [r for r in local if r.order.order_type is OrderType.LIMIT]
+        if len(local) == 1 or (len(stops), len(limits)) == (1, 1):
+            self._rest(stops[0] if stops else None, limits[0] if limits else None)
+        else:  # pragma: no cover - the exit manager keeps at most one of each
+            log.debug("%s: %d protective orders; watching them here", symbol, len(local))
+
+    def _rest(self, stop: _Order | None, limit: _Order | None) -> None:
+        group = [r for r in (stop, limit) if r is not None]
+        first = group[0]
+        quantity = min([r.remaining for r in group] + [self._reducible(first)])
+        if quantity <= 0:
+            for rec in group:
+                self._finish(rec, "reduce-only: no position left to reduce")
+            return
+        symbol, side, ids = first.symbol, _side(first), "/".join(r.order.order_id for r in group)
+        try:
+            if stop is not None and limit is not None:
+                assert stop.order.stop_price is not None
+                assert limit.order.limit_price is not None
+                tp, sl = self.broker.submit_oco(
+                    symbol=symbol,
+                    side=side,
+                    quantity=quantity,
+                    take_profit=limit.order.limit_price,
+                    stop_price=stop.order.stop_price,
+                    client_order_id=f"{self.prefix}-{limit.order.order_id}",
+                )
+                placed = [(stop, sl), (limit, tp)]
+            else:
+                order = first.order
+                placed = [
+                    (
+                        first,
+                        self.broker.submit_order(
+                            symbol=symbol,
+                            side=side,
+                            quantity=quantity,
+                            order_type=order.order_type.value.lower(),
+                            time_in_force="gtc",
+                            client_order_id=f"{self.prefix}-{order.order_id}",
+                            limit_price=order.limit_price,
+                            stop_price=order.stop_price,
+                        ),
+                    )
+                ]
+        except BrokerError as exc:
+            log.warning(
+                "%s: the broker would not rest protective order(s) %s (%s); "
+                "checking them on completed bars instead",
+                symbol,
+                ids,
+                exc,
+            )
+            for rec in group:
+                rec.rest_failed = True
+            return
+        log.info(
+            "%s: protective order(s) %s resting at the broker as %s, %d share(s)",
+            symbol,
+            ids,
+            "/".join(b.id for _, b in placed),
+            quantity,
+        )
+        for rec, update in placed:  # both legs rest before either reports a fill
+            rec.state, rec.broker_id, rec.cancel_sent = _State.RESTING, update.id, False
+        for rec, update in placed:
+            self._apply(rec, update)
+
+    def _unrest(self, rec: _Order) -> None:
+        self._request_cancel(rec, "")
+        rec.unrest = True
+
+    # ------------------------------------------------------------------ cancellation
+
+    def _cancel(self, rec: _Order, reason: str) -> None:
+        if rec.state in (_State.SUBMITTED, _State.RESTING):
+            self._request_cancel(rec, reason)
+        elif rec.state is _State.CANCELLING:
+            if rec.unrest:  # finish it once the cancel is confirmed, instead of watching it
+                rec.unrest, rec.cancel_reason = False, reason
+        else:
+            self._finish(rec, reason)
 
     def _request_cancel(self, rec: _Order, reason: str) -> None:
         rec.state = _State.CANCELLING
         rec.cancel_reason = reason
+        rec.unrest = False
         self._send_cancel(rec)
 
     def _send_cancel(self, rec: _Order) -> None:
@@ -320,6 +485,8 @@ class BrokerExecution:
             )
             return
         rec.cancel_sent = True
+
+    # ------------------------------------------------------------------ broker updates
 
     def _refresh(self, rec: _Order) -> None:
         assert rec.broker_id is not None
@@ -338,9 +505,35 @@ class BrokerExecution:
             price = (total - rec.avg_price * rec.filled) / delta
             rec.filled, rec.avg_price = update.filled_quantity, update.filled_avg_price
             self._fill(rec, delta, round(price, 4), update.filled_at)
-        if update.terminal:
-            reason = rec.cancel_reason if update.status in ("canceled", "filled") else ""
-            self._finish(rec, reason or f"{update.status} by broker")
+        if not update.terminal:
+            return
+        status = update.status
+        dropped = status in ("expired", "rejected")
+        protective = rec.state is _State.RESTING or rec.unrest
+        if protective and status != "filled" and rec.remaining > 0 and (rec.unrest or dropped):
+            if dropped:
+                log.warning(
+                    "%s: resting protective order %s was %s by the broker; "
+                    "checking it on completed bars instead",
+                    rec.symbol,
+                    rec.order.order_id,
+                    status,
+                )
+            self._back_to_local(rec, failed=status == "rejected")
+            return
+        if status == "filled":
+            reason = "reduced: the position changed while the order waited"
+        elif status == "canceled" and rec.cancel_reason:
+            reason = rec.cancel_reason
+        else:
+            reason = f"{status} by broker"
+        self._finish(rec, reason)
+
+    def _back_to_local(self, rec: _Order, *, failed: bool) -> None:
+        rec.state, rec.broker_id = _State.LOCAL, None
+        rec.cancel_sent = rec.unrest = False
+        rec.cancel_reason = ""
+        rec.rest_failed = rec.rest_failed or failed
 
     def _fill(self, rec: _Order, quantity: int, price: float, when: datetime | None) -> None:
         order = rec.order
@@ -365,7 +558,7 @@ class BrokerExecution:
     def _finish(self, rec: _Order, reason: str) -> None:
         rec.state = _State.DONE
         del self._orders[rec.order.order_id]
-        unfilled = rec.order.quantity - rec.filled
+        unfilled = rec.remaining
         if unfilled > 0:
             self._require_bus().publish(
                 OrderCancelledEvent(
@@ -381,3 +574,7 @@ class BrokerExecution:
         if self._bus is None:
             raise RuntimeError("BrokerExecution.register() must be called before use")
         return self._bus
+
+
+def _side(rec: _Order) -> str:
+    return "buy" if rec.order.direction.sign > 0 else "sell"
