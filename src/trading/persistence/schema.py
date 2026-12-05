@@ -6,7 +6,7 @@ import sqlite3
 
 from trading.errors import DataError
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS runs (
     strategy TEXT NOT NULL,
     config_json TEXT NOT NULL,
     report_json TEXT,
-    kind TEXT NOT NULL DEFAULT 'backtest'
+    kind TEXT NOT NULL DEFAULT 'backtest',
+    resumed_from TEXT
 );
 CREATE TABLE IF NOT EXISTS market_data (
     run_id TEXT NOT NULL, symbol TEXT, timestamp TEXT,
@@ -55,6 +56,9 @@ CREATE TABLE IF NOT EXISTS positions (
     run_id TEXT NOT NULL, timestamp TEXT, symbol TEXT, quantity INTEGER, avg_cost REAL,
     mark REAL, realized_pnl REAL, unrealized_pnl REAL
 );
+CREATE TABLE IF NOT EXISTS targets (
+    run_id TEXT NOT NULL, symbol TEXT, timestamp TEXT, target INTEGER
+);
 CREATE TABLE IF NOT EXISTS sweeps (
     sweep_id TEXT PRIMARY KEY,
     created_at TEXT NOT NULL,
@@ -80,6 +84,7 @@ CREATE INDEX IF NOT EXISTS idx_cancellations_run ON cancellations(run_id);
 CREATE INDEX IF NOT EXISTS idx_fills_run ON fills(run_id);
 CREATE INDEX IF NOT EXISTS idx_portfolio_updates_run ON portfolio_updates(run_id);
 CREATE INDEX IF NOT EXISTS idx_positions_run ON positions(run_id);
+CREATE INDEX IF NOT EXISTS idx_targets_run ON targets(run_id);
 CREATE INDEX IF NOT EXISTS idx_sweep_results_sweep ON sweep_results(sweep_id);
 """
 
@@ -119,7 +124,13 @@ DROP TABLE _portfolio_updates_v2;
 DROP INDEX IF EXISTS idx_portfolio_updates_run;
 """
 
-_MIGRATIONS = {2: _MIGRATE_2_TO_3}
+# v3 (0.3.x): paper sessions could not be resumed. The targets table is
+# created with the others after migrating.
+_MIGRATE_3_TO_4 = """
+ALTER TABLE runs ADD COLUMN resumed_from TEXT;
+"""
+
+_MIGRATIONS = {2: _MIGRATE_2_TO_3, 3: _MIGRATE_3_TO_4}
 
 
 def connect(db_path: str) -> sqlite3.Connection:

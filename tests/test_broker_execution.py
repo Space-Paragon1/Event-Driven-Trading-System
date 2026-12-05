@@ -15,6 +15,7 @@ from trading.bus.event_bus import EventBus
 from trading.config import BacktestConfig
 from trading.errors import BrokerError
 from trading.events.types import (
+    CARRIED,
     ApprovedOrderEvent,
     CancelOrderEvent,
     Direction,
@@ -611,6 +612,18 @@ def test_an_exit_added_later_rests_together_with_the_resting_one() -> None:
     execution.sync()
     assert broker.submitted[-1]["order_type"] == "oco"
     assert execution.resting_orders() == ["X1", "X2"]
+
+
+def test_a_carried_position_is_held_and_can_be_protected() -> None:
+    bus, broker, execution, _ = _setup()
+    bus.publish(
+        FillEvent(symbol="AAPL", timestamp=NOW, fill_id="C000001", order_id=CARRIED,
+                  direction=BUY, quantity=100, fill_price=100.0, commission=0.0)
+    )  # fmt: skip
+    _send(bus, _stop())
+    execution.sync()
+    assert execution.position("AAPL") == 100
+    assert (broker.submitted[-1]["order_type"], broker.submitted[-1]["quantity"]) == ("stop", 100)
 
 
 def test_cancel_all_cancels_resting_exits_too() -> None:

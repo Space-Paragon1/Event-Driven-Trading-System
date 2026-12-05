@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Mapping
 from datetime import datetime
 
 from trading.bus.event_bus import EventBus
@@ -17,6 +18,7 @@ from trading.events.types import (
     PortfolioUpdateEvent,
     RiskVetoEvent,
     SignalEvent,
+    TargetEvent,
     TimeInForce,
 )
 from trading.market_data.state import MarketState
@@ -53,7 +55,9 @@ class OrderManager:
     the manager orders the difference back to the target, once per episode
     (so a vetoed correction is not retried). A fill from another component,
     such as a protective exit, ends the target instead: the position is not
-    re-entered until the next signal.
+    re-entered until the next signal. Every change of target is published as
+    a :class:`TargetEvent`, so a resumed paper session can restore them
+    (:meth:`resume`).
 
     **Sizing** (``size`` above):
 
@@ -194,7 +198,7 @@ class OrderManager:
         elif not own:
             # A protective exit or another component moved the position: the
             # last signal's target no longer applies.
-            self._targets.pop(fill.symbol, None)
+            self._set_target(fill.symbol, None, fill.timestamp)
             self._drifted.discard(fill.symbol)
         self._correct_drift(fill.symbol, fill.timestamp)
 
@@ -202,8 +206,28 @@ class OrderManager:
         target = self.target_for(event.direction, event.symbol)
         if target is None:
             return
-        self._targets[event.symbol] = target
+        self._set_target(event.symbol, target, event.timestamp)
         self._move_to(event.symbol, target, event.timestamp)
+
+    def resume(self, targets: Mapping[str, int], timestamp: datetime) -> None:
+        """Restore the targets of an earlier session and order any shortfall.
+
+        Call it after the carried positions have been filled. A position
+        already at its target sends nothing; one an interrupted order left
+        short of it (or one that never got going) is ordered the difference.
+        """
+        for symbol in sorted(targets):
+            self._set_target(symbol, targets[symbol], timestamp)
+            self._move_to(symbol, targets[symbol], timestamp)
+
+    def _set_target(self, symbol: str, target: int | None, timestamp: datetime) -> None:
+        if self._targets.get(symbol) == target:
+            return
+        if target is None:
+            del self._targets[symbol]
+        else:
+            self._targets[symbol] = target
+        self._require_bus().publish(TargetEvent(symbol=symbol, timestamp=timestamp, target=target))
 
     def _correct_drift(self, symbol: str, timestamp: datetime) -> None:
         """Return a position moved by late fills to its target, once nothing else is working."""

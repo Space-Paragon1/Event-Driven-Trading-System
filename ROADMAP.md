@@ -125,7 +125,7 @@ each release phase brings the README and changelog up to date with everything be
       drift until the next signal)
 - [x] Protective exits rest at the broker as one-cancels-other orders, so they act within a
       bar and while the trader is down
-- [ ] Restart-safe: resumes from broker positions and orders without duplicating orders
+- [x] Restart-safe: resumes from broker positions and orders without duplicating orders
 - [ ] Market calendar: waits for the open and skips holidays and early closes
 - [ ] Graceful shutdown on SIGTERM
 - [ ] Safety limits: maximum daily loss, maximum orders per day, kill switch

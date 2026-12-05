@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 
@@ -9,7 +10,7 @@ import pytest
 
 from tests.factories import bar, fill, publish_all, snapshot
 from trading.bus.event_bus import EventBus
-from trading.events.types import Direction
+from trading.events.types import CARRIED, Direction
 from trading.metrics.calculator import PerformanceMetrics, PerformanceReport
 
 START = 100_000.0
@@ -52,6 +53,13 @@ def test_win_rate_counts_round_trips_not_fills() -> None:
     assert r.win_rate_pct == pytest.approx(50.0)
     assert r.profit_factor == pytest.approx(2.0)
     assert r.avg_trade_pnl == pytest.approx(50.0)
+
+
+def test_a_carried_position_opens_a_round_trip_but_is_not_a_fill() -> None:
+    carried = dataclasses.replace(fill(Direction.BUY, 100, 10.0, i=0), order_id=CARRIED)
+    r = _report(carried, fill(Direction.SELL, 100, 12.0, i=1), snapshot(START, 1))
+    assert (r.total_fills, r.total_trades, r.avg_trade_pnl) == (1, 1, pytest.approx(200.0))
+    assert r.turnover == pytest.approx(1_200.0 / START)
 
 
 def test_benchmark_and_exposure() -> None:

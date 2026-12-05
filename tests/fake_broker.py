@@ -10,6 +10,7 @@ from typing import Any
 from trading.errors import BrokerError
 from trading.events.types import MarketDataEvent
 from trading.live.alpaca import Account, BrokerOrder, BrokerPosition
+from trading.portfolio.position import Position
 
 NOW = datetime(2024, 1, 2, 15, 0, tzinfo=UTC)
 DAY0 = datetime(2024, 1, 1, 5, 0, tzinfo=UTC)  # midnight in New York
@@ -62,6 +63,10 @@ class FakeBroker:
     Like Alpaca, it refuses a second open order in a symbol (the shares are
     held, or it would be a wash trade); the legs of one OCO order count as
     one. Filling or cancelling one leg of an OCO order cancels the other.
+
+    Positions follow the orders' fills, plus any in ``positions``; open
+    orders are the working ones, plus any in ``open_orders``. Listings nest
+    an OCO order's stop leg under it, as Alpaca does.
     """
 
     def __init__(self, clock: Callable[[], datetime] = lambda: NOW) -> None:
@@ -73,7 +78,7 @@ class FakeBroker:
         self.fail_get: BrokerError | None = None
         self.fail_cancel: BrokerError | None = None
         self.fill_price: float | None = None  # fill working orders when fetched
-        self.fill_on_submit: float | None = None  # fill orders as soon as they arrive
+        self.fill_on_submit: float | None = None  # fill market orders as soon as they arrive
         self.cancel_status = "canceled"  # status a cancel request moves an order to
         self.groups: dict[str, tuple[str, ...]] = {}  # OCO order id -> ids of its group
 
@@ -91,11 +96,12 @@ class FakeBroker:
             "next_close": "2024-01-03T21:00:00Z",
         }
         self.clock_error: BrokerError | None = None
-        self.positions: list[BrokerPosition] = []
-        self.open_orders: list[BrokerOrder] = []
+        self.positions: list[BrokerPosition] = []  # held besides the orders' fills
+        self.open_orders: list[BrokerOrder] = []  # open besides the working orders
         self.bars: dict[str, list[MarketDataEvent]] = {}
         self.bar_errors: dict[int, BrokerError] = {}  # call number -> error raised
         self.bar_calls: list[tuple[datetime, datetime | None]] = []
+        self.order_listings: list[datetime] = []  # the ``after`` of each list_orders call
 
     # ------------------------------------------------------------------ execution
 
@@ -125,7 +131,7 @@ class FakeBroker:
             }
         )
         order = self._new(f"b{len(self.submitted)}", client_order_id, symbol, side, quantity)
-        if self.fill_on_submit is not None:
+        if self.fill_on_submit is not None and order_type == "market":
             return self.set(order.id, status="filled", filled=quantity, avg=self.fill_on_submit)
         return order
 
@@ -190,6 +196,7 @@ class FakeBroker:
             filled_avg_price=None,
             filled_at=None,
             order_type=order_type,
+            submitted_at=self.clock(),
         )
         self.orders[order.id] = order
         return order
@@ -251,10 +258,38 @@ class FakeBroker:
         return self.market_clock
 
     def get_positions(self) -> list[BrokerPosition]:
-        return list(self.positions)
+        held: dict[str, Position] = {}
+        for order in self.orders.values():
+            if order.filled_quantity and order.filled_avg_price:
+                sign = 1 if order.side == "buy" else -1
+                held.setdefault(order.symbol, Position()).apply(
+                    sign * order.filled_quantity, order.filled_avg_price
+                )
+        for extra in self.positions:
+            held.setdefault(extra.symbol, Position()).apply(extra.quantity, extra.avg_entry_price)
+        return [BrokerPosition(s, p.quantity, p.avg_cost) for s, p in held.items() if p.quantity]
 
     def list_open_orders(self, symbols: Sequence[str]) -> list[BrokerOrder]:
-        return [o for o in self.open_orders if o.symbol in symbols]
+        working = [o for o in self._listed() if not o.terminal]
+        return [o for o in [*self.open_orders, *working] if o.symbol in symbols]
+
+    def list_orders(self, symbols: Sequence[str], *, after: datetime) -> list[BrokerOrder]:
+        self.order_listings.append(after)
+        return [
+            o
+            for o in self._listed()
+            if o.symbol in symbols and o.submitted_at is not None and o.submitted_at > after
+        ]
+
+    def _listed(self) -> list[BrokerOrder]:
+        """Orders as Alpaca lists them with ``nested=true``: legs under their OCO order."""
+        listed = []
+        for order in self.orders.values():
+            group = self.groups.get(order.id, (order.id,))
+            if order.id == group[0]:
+                legs = tuple(self.orders[member] for member in group[1:])
+                listed.append(dataclasses.replace(order, legs=legs))
+        return listed
 
     def get_bars(
         self,

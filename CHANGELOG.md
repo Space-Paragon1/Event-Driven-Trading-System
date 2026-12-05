@@ -11,6 +11,18 @@ All notable changes to this project are documented here. The format follows
 - A `paper` config section (`timeframe`, `warmup_bars`, `poll_seconds`, `settle_seconds`,
   `feed`), so a paper-trading session is described by one file. The `paper` command's
   options override it, and each stored session records the settings it ran with.
+- **Resuming a paper session** (`trading paper --resume`, `paper.resume`). The trader
+  continues the latest session stored for the same symbols instead of starting flat. It
+  rebuilds that session's virtual cash and positions from the broker's fills, including
+  fills made while it was down, and refuses to start if they do not match the paper account
+  or if the symbols have orders it did not place. It then replaces the previous session's
+  open orders, re-places exits (ATR stops keep their level) and completes orders it had
+  not finished. Nothing is bought twice, and a position a protective exit closed stays
+  closed until the next signal. With no earlier session it starts a new one.
+- `TargetEvent`: the order manager publishes each change of a symbol's target position,
+  and the run store records it in a new `targets` table.
+- `runs.resumed_from` links a resumed session to the one it continued. The SQLite schema is
+  at version 4; version 3 databases are migrated in place.
 
 ### Changed
 
@@ -22,6 +34,9 @@ All notable changes to this project are documented here. The format follows
   order for the symbol works and are checked on completed bars meanwhile; the same applies
   to exits Alpaca refuses. When the trader stops it still cancels its other orders, but
   leaves the exits resting to protect the positions it leaves behind.
+- Dry-run paper sessions are stored as runs of kind `dry-run` instead of `paper`, so they
+  are never resumed.
+- Paper sessions record their start and finish times from the trader's clock.
 
 ### Fixed
 

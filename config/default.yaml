@@ -93,3 +93,4 @@ paper:                         # trading paper (backtests ignore this section)
   poll_seconds: null           # null = a quarter of a bar, between 5 and 60 s
   settle_seconds: 5.0          # wait after a bar ends before treating it as complete
   feed: iex                    # Alpaca market data: iex (free) | sip (subscription)
+  resume: false                # continue the latest session on the same symbols (--resume)

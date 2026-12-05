@@ -12,12 +12,13 @@ import pytest
 from tests.factories import approved, bar, fill, order, publish_all, signal, snapshot, ts
 from trading.bus.event_bus import EventBus
 from trading.errors import DataError
-from trading.events.types import Direction, OrderCancelledEvent, RiskVetoEvent
+from trading.events.types import Direction, OrderCancelledEvent, RiskVetoEvent, TargetEvent
+from trading.persistence import schema
 from trading.persistence.sqlite_writer import SCHEMA_VERSION, SQLiteWriter
 
 TABLES = (
     "runs", "market_data", "signals", "orders", "approved_orders",
-    "risk_vetos", "cancellations", "fills", "portfolio_updates", "positions",
+    "risk_vetos", "cancellations", "fills", "portfolio_updates", "positions", "targets",
 )  # fmt: skip
 
 
@@ -46,6 +47,7 @@ def _write_run(path: Path, run_id: str) -> None:
             ),
             fill(Direction.BUY),
             snapshot(100_000.0),
+            TargetEvent(symbol="AAPL", timestamp=ts(), target=100),
         )
         db.finish_run({"total_return_pct": 1.5})
 
@@ -243,3 +245,30 @@ def test_v2_database_is_migrated_in_place(tmp_path: Path) -> None:
         old_order = conn.execute("SELECT tag FROM orders WHERE run_id='old'").fetchone()
         assert old_order == (None,)
     assert _count(path, "fills", "new") == 1
+
+
+def test_v3_database_gains_session_links_and_targets(tmp_path: Path) -> None:
+    """A trading.db written by 0.3.x: runs can now record the session they resumed."""
+    path = tmp_path / "v3.db"
+    v3_tables = schema._TABLES.replace(",\n    resumed_from TEXT", "")
+    v3_tables = (
+        v3_tables[: v3_tables.index("CREATE TABLE IF NOT EXISTS targets")]
+        + v3_tables[v3_tables.index("CREATE TABLE IF NOT EXISTS sweeps") :]
+    )
+    with closing(sqlite3.connect(path)) as conn:
+        conn.executescript(v3_tables)
+        conn.execute("PRAGMA user_version = 3")
+        conn.execute(
+            "INSERT INTO runs (run_id, started_at, symbols, strategy, config_json, kind) "
+            "VALUES ('old', '2024-01-01', 'AAPL', 'rsi', '{}', 'paper')"
+        )
+        conn.commit()
+
+    with SQLiteWriter(str(path), "new") as db:
+        db.start_run(symbols=["AAPL"], strategy="rsi", config={}, kind="paper", resumed_from="old")
+
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        rows = conn.execute("SELECT run_id, resumed_from FROM runs ORDER BY run_id").fetchall()
+        assert rows == [("new", "old"), ("old", None)]
+    assert _count(path, "targets") == 0

@@ -23,7 +23,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from trading import __version__
@@ -41,6 +41,7 @@ SECRET_ENV = "APCA_API_SECRET_KEY"
 # Statuses after which an order never changes again.
 TERMINAL_STATUSES = frozenset({"filled", "canceled", "expired", "rejected", "replaced"})
 _RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+ORDERS_PAGE = 500  # the most orders Alpaca returns per request
 
 # (method, url, headers, body) -> (status, body). Raises OSError if no response arrives.
 Transport = Callable[[str, str, Mapping[str, str], bytes | None], tuple[int, bytes]]
@@ -126,6 +127,7 @@ class BrokerOrder:
     filled_at: datetime | None
     order_type: str = ""  # market | limit | stop | ...
     legs: tuple[BrokerOrder, ...] = ()  # the other orders of a multi-leg order (OCO)
+    submitted_at: datetime | None = None
 
     @property
     def terminal(self) -> bool:
@@ -146,6 +148,7 @@ class BrokerOrder:
             filled_at=parse_time(data["filled_at"]) if data.get("filled_at") else None,
             order_type=str(data.get("type") or data.get("order_type") or ""),
             legs=tuple(cls.from_json(leg) for leg in data.get("legs") or ()),
+            submitted_at=_time_or_none(data.get("submitted_at") or data.get("created_at")),
         )
 
 
@@ -207,6 +210,35 @@ class AlpacaClient:
         params = {"status": "open", "limit": "500", "symbols": ",".join(symbols), "nested": "true"}
         data = self._request("GET", PAPER_URL, "/v2/orders", params)
         return [BrokerOrder.from_json(o) for o in data]
+
+    def list_orders(self, symbols: Sequence[str], *, after: datetime) -> list[BrokerOrder]:
+        """Every order in *symbols* submitted after *after*, open or not, oldest first.
+
+        The legs of a multi-leg order are nested under it. Follows pagination.
+        """
+        seen: dict[str, BrokerOrder] = {}
+        since = after
+        while True:
+            params = {
+                "status": "all",
+                "limit": str(ORDERS_PAGE),
+                "symbols": ",".join(symbols),
+                "nested": "true",
+                "direction": "asc",
+                "after": format_time(since),
+            }
+            page = [
+                BrokerOrder.from_json(o)
+                for o in self._request("GET", PAPER_URL, "/v2/orders", params)
+            ]
+            new = [o for o in page if o.id not in seen]
+            seen.update((o.id, o) for o in new)
+            last = max((o.submitted_at for o in page if o.submitted_at), default=None)
+            if len(page) < ORDERS_PAGE or not new or last is None:
+                return list(seen.values())
+            # Orders submitted in the same instant as the last one may straddle
+            # the page boundary, so the next page starts just before it.
+            since = last - timedelta(microseconds=1)
 
     def submit_order(
         self,
@@ -394,6 +426,10 @@ class AlpacaClient:
 
 
 # --------------------------------------------------------------------------- helpers
+
+
+def _time_or_none(value: Any) -> datetime | None:
+    return parse_time(str(value)) if value else None
 
 
 def _stop_leg(order: BrokerOrder) -> BrokerOrder | None:

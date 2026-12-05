@@ -339,6 +339,7 @@ class PaperConfig:
     poll_seconds: float | None = None  # None = a quarter of a bar, between 5 and 60 s
     settle_seconds: float = 5.0
     feed: str = "iex"
+    resume: bool = False  # continue the latest session on the same symbols
 
     def __post_init__(self) -> None:
         _check(

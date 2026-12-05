@@ -73,6 +73,7 @@ class ExitManager:
         self._bus: EventBus | None = None
         self._positions: dict[str, Position] = {}
         self._protective: dict[str, list[str]] = {}
+        self._kept_stops: dict[str, float] = {}
         self._next_id = 1
 
     @property
@@ -90,6 +91,14 @@ class ExitManager:
 
     def protective_orders(self, symbol: str) -> list[str]:
         return list(self._protective.get(symbol, ()))
+
+    def keep_stop(self, symbol: str, stop_price: float) -> None:
+        """Place the next stop-loss for *symbol* at *stop_price* instead of computing it.
+
+        A resumed session uses it for ATR stops, whose level depends on the
+        ATR when the position was opened and cannot be recomputed later.
+        """
+        self._kept_stops[symbol] = stop_price
 
     # ------------------------------------------------------------------
 
@@ -122,7 +131,8 @@ class ExitManager:
         entry = pos.avg_cost
         placed: list[str] = []
 
-        stop = self._stop_price(fill.symbol, entry, side)
+        kept = self._kept_stops.pop(fill.symbol, None)
+        stop = kept if kept is not None else self._stop_price(fill.symbol, entry, side)
         if stop is not None:
             placed.append(self._place(fill, exit_dir, qty, ref, OrderType.STOP, stop, "stop_loss"))
         if self.take_profit_pct is not None:

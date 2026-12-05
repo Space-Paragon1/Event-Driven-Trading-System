@@ -166,6 +166,52 @@ def test_open_orders_are_filtered_by_symbol() -> None:
     }
 
 
+def _submitted(order_id: str, at: str) -> dict[str, Any]:
+    return {**ORDER, "id": order_id, "submitted_at": at}
+
+
+def test_all_orders_since_a_time_are_listed_oldest_first() -> None:
+    client, transport, _ = _client((200, [_submitted("b-1", "2024-01-02T15:00:00.123456789Z")]))
+    (order,) = client.list_orders(["AAPL"], after=datetime(2024, 1, 2, 14, 0, tzinfo=UTC))
+    assert order.submitted_at == datetime(2024, 1, 2, 15, 0, 0, 123456, tzinfo=UTC)
+    assert transport.query() == {
+        "status": "all",
+        "limit": "500",
+        "symbols": "AAPL",
+        "nested": "true",
+        "direction": "asc",
+        "after": "2024-01-02T14:00:00Z",
+    }
+
+
+def test_order_listing_follows_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("trading.live.alpaca.ORDERS_PAGE", 2)
+    first = [_submitted("b-1", "2024-01-02T15:00:00Z"), _submitted("b-2", "2024-01-02T15:00:05Z")]
+    # The next page starts within the last order's second, so it is listed again.
+    second = [_submitted("b-2", "2024-01-02T15:00:05Z"), _submitted("b-3", "2024-01-02T15:01:00Z")]
+    third = [_submitted("b-3", "2024-01-02T15:01:00Z")]
+    client, transport, _ = _client((200, first), (200, second), (200, third))
+    orders = client.list_orders(["AAPL"], after=datetime(2024, 1, 2, tzinfo=UTC))
+    assert [o.id for o in orders] == ["b-1", "b-2", "b-3"]
+    assert [transport.query(i)["after"] for i in range(3)] == [
+        "2024-01-02T00:00:00Z",
+        "2024-01-02T15:00:04Z",
+        "2024-01-02T15:00:59Z",
+    ]
+
+
+def test_order_listing_stops_when_a_full_page_has_nothing_new(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("trading.live.alpaca.ORDERS_PAGE", 1)
+    page = [_submitted("b-1", "2024-01-02T15:00:00Z")]
+    client, transport, _ = _client((200, page), (200, page))
+    assert [o.id for o in client.list_orders(["AAPL"], after=datetime(2024, 1, 2, tzinfo=UTC))] == [
+        "b-1"
+    ]
+    assert len(transport.calls) == 2
+
+
 # --------------------------------------------------------------------------- orders
 
 

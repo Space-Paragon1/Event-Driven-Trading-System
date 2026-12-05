@@ -41,6 +41,15 @@ def test_long_entry_gets_stop_and_take_profit() -> None:
     assert exits.protective_orders("AAPL") == [stop.order_id, tp.order_id]
 
 
+def test_a_kept_stop_level_is_used_for_the_next_stop_only() -> None:
+    bus, exits, cap = _setup(stop_loss_atr=2.0, atr_period=1)
+    exits.keep_stop("AAPL", 91.5)
+    publish_all(bus, bar(100.0, high=102.0, low=98.0), fill(BUY, 100, 100.0))
+    publish_all(bus, fill(BUY, 100, 100.0, i=1))
+    stops = [o.stop_price for o in cap[OrderEvent] if o.order_type is OrderType.STOP]
+    assert stops == [91.5, 92.0]  # then 100 - 2 x ATR 4
+
+
 def test_short_entry_mirrors_levels() -> None:
     bus, _, cap = _setup(stop_loss_pct=5.0, take_profit_pct=10.0)
     publish_all(bus, fill(SELL, 50, 200.0))

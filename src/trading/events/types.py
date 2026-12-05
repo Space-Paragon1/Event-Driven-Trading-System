@@ -166,9 +166,18 @@ class OrderCancelledEvent(Event):
     reason: str
 
 
+CARRIED = "carried"  # order_id of a fill that carries a position over from an earlier session
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class FillEvent(Event):
-    """A (possibly partial) execution. ``timestamp`` is the bar the fill happened on."""
+    """A (possibly partial) execution. ``timestamp`` is the bar the fill happened on.
+
+    A resumed paper session opens with one fill per position it carries over,
+    with ``order_id`` :data:`CARRIED` and the position's average cost as the
+    price. It sets up every component as if the position had just been
+    bought, but nothing traded: metrics leave it out of fills and turnover.
+    """
 
     symbol: str
     fill_id: str
@@ -181,6 +190,25 @@ class FillEvent(Event):
     @property
     def signed_quantity(self) -> int:
         return self.quantity * self.direction.sign
+
+    @property
+    def carried(self) -> bool:
+        """A position carried over from an earlier session, not a trade."""
+        return self.order_id == CARRIED
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TargetEvent(Event):
+    """The order manager's target position for *symbol* was set or ended.
+
+    ``target`` is the signed position the last actionable signal asked for,
+    or ``None`` once something else (a protective exit) moved the position
+    and the symbol waits for its next signal. Stored, so a resumed paper
+    session can finish what the previous one was doing.
+    """
+
+    symbol: str
+    target: int | None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

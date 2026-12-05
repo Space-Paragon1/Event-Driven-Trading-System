@@ -248,12 +248,25 @@ class WarmupSignals:
         bus.subscribe(SignalEvent, self._on_signal)
         bus.subscribe(EndOfBarEvent, self._on_end_of_bar)
 
-    def replay(self, bus: EventBus) -> int:
-        """Publish the carried signals on *bus* and drain it; return how many there were."""
+    @property
+    def last_bar(self) -> datetime | None:
+        """Timestamp of the last warm-up bar, if there was one."""
+        return self._timestamp
+
+    def replay(self, bus: EventBus, *, after: datetime | None = None) -> int:
+        """Publish the carried signals on *bus* and drain it; return how many there were.
+
+        With *after*, only signals from later bars are carried: a resumed
+        paper session skips those the previous session already acted on.
+        """
         if self._timestamp is None:
             return 0
         at = self._timestamp
-        signals = [dataclasses.replace(self._last[s], timestamp=at) for s in sorted(self._last)]
+        signals = [
+            dataclasses.replace(self._last[s], timestamp=at)
+            for s in sorted(self._last)
+            if after is None or self._last[s].timestamp > after
+        ]
         self._last.clear()
         for signal in signals:
             bus.publish(signal)
@@ -292,13 +305,18 @@ def build_components(
     *,
     market: MarketState,
     metrics: PerformanceMetrics,
+    starting_equity: float | None = None,
 ) -> list[Component]:
     """The pipeline in registration order, as configured (persistence not included).
 
     Backtests pass an :class:`ExecutionSimulator`; paper trading passes a
     broker-backed execution component instead and keeps everything else.
+    *starting_equity* (default: the starting cash) is the equity sizing and
+    risk use until the first portfolio snapshot; a resumed paper session
+    starts with positions, so its equity is not its cash.
     """
     cash = cfg.portfolio.starting_cash
+    equity = cash if starting_equity is None else starting_equity
     om, ex, rk = cfg.order_manager, cfg.exits, cfg.risk
     components: list[Component] = [
         market,
@@ -316,7 +334,7 @@ def build_components(
             order_type=OrderType[om.order_type.upper()],
             limit_offset_bps=om.limit_offset_bps,
             time_in_force=TimeInForce[om.time_in_force.upper()],
-            starting_equity=cash,
+            starting_equity=equity,
             market=market,
         ),
     ]
@@ -334,7 +352,7 @@ def build_components(
         RiskManager(
             rk.max_position,
             rk.max_drawdown_pct,
-            starting_equity=cash,
+            starting_equity=equity,
             max_position_pct=rk.max_position_pct,
             max_gross_leverage=rk.max_gross_leverage,
             market=market,

@@ -7,12 +7,14 @@ import pytest
 from tests.factories import Capture, bar, fill, publish_all, signal, snapshot, ts
 from trading.bus.event_bus import EventBus
 from trading.events.types import (
+    CARRIED,
     CancelOrderEvent,
     Direction,
     OrderCancelledEvent,
     OrderEvent,
     OrderType,
     RiskVetoEvent,
+    TargetEvent,
 )
 from trading.order_manager.manager import OrderManager
 
@@ -281,6 +283,30 @@ def test_a_protective_exit_ends_the_target() -> None:
     publish_all(bus, fill(SELL, 50, order_id="X000001", i=1))  # protective stop: flat
     publish_all(bus, _gone("O000001", 50), fill(SELL, 130, order_id="O000002", i=2))
     assert len(cap[OrderEvent]) == 2  # position -130, target -100: but the stop ended it
+
+
+def test_target_changes_are_published() -> None:
+    bus, _ = _setup()
+    cap = Capture(bus, TargetEvent)
+    publish_all(bus, signal(BUY, 0), signal(BUY, 1), fill(BUY, 100, order_id="O000001"))
+    publish_all(bus, fill(SELL, 100, order_id="X000001", i=2))  # a stop-out ends it
+    publish_all(bus, fill(BUY, 5, order_id="X000002", i=3))  # nothing left to end
+    assert [(e.target, e.timestamp) for e in cap[TargetEvent]] == [(100, ts(0)), (None, ts(2))]
+
+
+def test_resume_restores_targets_and_orders_only_the_shortfall() -> None:
+    bus = EventBus()
+    om = OrderManager()
+    om.register(bus)
+    cap = Capture(bus, OrderEvent, TargetEvent)
+    carried = [fill(BUY, 60, order_id=CARRIED), fill(BUY, 100, order_id=CARRIED, symbol="MSFT")]
+    publish_all(bus, *carried)
+    om.resume({"MSFT": 100, "AAPL": 100}, ts(1))
+    bus.run()
+    assert [(o.symbol, o.direction, o.quantity) for o in cap[OrderEvent]] == [("AAPL", BUY, 40)]
+    assert [(e.symbol, e.target) for e in cap[TargetEvent]] == [("AAPL", 100), ("MSFT", 100)]
+    publish_all(bus, signal(BUY, 2, symbol="MSFT"))  # the same target again: nothing new
+    assert len(cap[TargetEvent]) == 2
 
 
 @pytest.mark.parametrize(

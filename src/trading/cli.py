@@ -127,14 +127,19 @@ Alpaca dashboard). Only the paper endpoint is supported; real money is never at 
 The strategy trades a virtual account of portfolio.starting_cash, starting flat. Bars
 replayed during warm-up prime indicators, and the last warm-up signal is traded at once,
 so the strategy starts in its current position. Stop with Ctrl-C: open orders are
-cancelled, positions are kept.
+cancelled, positions are kept with their stop-losses and take-profits resting.
+
+--resume continues the latest session stored for the same symbols instead: its cash and
+positions are rebuilt from the broker's fills, its open orders are replaced, and orders
+it had not finished are completed. Use it to restart a trader after a stop or a crash.
 
 The options below override the config file's paper section (timeframe, warmup_bars,
-poll_seconds, settle_seconds, feed).
+poll_seconds, settle_seconds, feed, resume).
 
 examples:
   {PROG} paper --symbols SPY --strategy ma_crossover --dry-run
   {PROG} paper --config my.yaml --timeframe 15Min --warmup 200
+  {PROG} paper --config my.yaml --resume
 """
 
 
@@ -164,6 +169,8 @@ def _paper_parser() -> argparse.ArgumentParser:
                       help="market data feed: iex (free, default) or sip (paid)")  # fmt: skip
     live.add_argument("--dry-run", action="store_true",
                       help="simulate fills on live bars; send nothing to the broker")  # fmt: skip
+    live.add_argument("--resume", action="store_true", default=None,
+                      help="continue the latest session on the same symbols")  # fmt: skip
     live.add_argument("--iterations", type=int, metavar="N",
                       help="stop after N loops (default: run until Ctrl-C)")  # fmt: skip
 
@@ -356,6 +363,7 @@ def _cmd_paper(args: argparse.Namespace) -> int:
             "paper.warmup_bars": args.warmup,
             "paper.poll_seconds": args.poll,
             "paper.feed": args.feed,
+            "paper.resume": args.resume,
         }
     )
     broker = AlpacaClient.from_env(data_feed=config.paper.feed)

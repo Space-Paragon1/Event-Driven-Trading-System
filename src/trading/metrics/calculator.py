@@ -159,7 +159,8 @@ class PerformanceMetrics:
         self.prices[event.symbol].append((event.timestamp, event.close))
 
     def _on_fill(self, event: FillEvent) -> None:
-        self.fills.append(event)
+        if not event.carried:  # a carried position opens a round trip but was not traded
+            self.fills.append(event)
         self._trades.on_fill(event)
 
     def _on_portfolio_update(self, event: PortfolioUpdateEvent) -> None:

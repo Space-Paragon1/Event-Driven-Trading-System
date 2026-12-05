@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from types import TracebackType
 from typing import Any
@@ -18,6 +18,7 @@ from trading.events.types import (
     PortfolioUpdateEvent,
     RiskVetoEvent,
     SignalEvent,
+    TargetEvent,
 )
 from trading.persistence.schema import SCHEMA_VERSION, connect
 
@@ -51,13 +52,17 @@ class SQLiteWriter:
     Args:
         db_path: Database file, or ``":memory:"``.
         run_id:  Identifier stamped on every row.
+        clock:   Current time (UTC) for the run's start and finish times.
 
     Raises:
         DataError: if the file is not SQLite or holds an incompatible schema.
     """
 
-    def __init__(self, db_path: str, run_id: str) -> None:
+    def __init__(
+        self, db_path: str, run_id: str, *, clock: Callable[[], datetime] | None = None
+    ) -> None:
         self.run_id = run_id
+        self._clock = clock or (lambda: datetime.now(UTC))
         self._conn = connect(db_path)
 
     # ------------------------------------------------------------------
@@ -94,24 +99,26 @@ class SQLiteWriter:
         strategy: str,
         config: dict[str, Any],
         kind: str = "backtest",
+        resumed_from: str | None = None,
     ) -> None:
         self._conn.execute(
-            "INSERT INTO runs (run_id, started_at, symbols, strategy, config_json, kind) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO runs (run_id, started_at, symbols, strategy, config_json, kind, "
+            "resumed_from) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
                 self.run_id,
-                _now(),
+                self._now(),
                 ",".join(symbols),
                 strategy,
                 json.dumps(config, sort_keys=True),
                 kind,
+                resumed_from,
             ),
         )
 
     def finish_run(self, report: dict[str, Any]) -> None:
         self._conn.execute(
             "UPDATE runs SET finished_at = ?, report_json = ? WHERE run_id = ?",
-            (_now(), json.dumps(report, sort_keys=True), self.run_id),
+            (self._now(), json.dumps(report, sort_keys=True), self.run_id),
         )
 
     # ------------------------------------------------------------------
@@ -126,6 +133,10 @@ class SQLiteWriter:
         bus.subscribe(OrderCancelledEvent, self._on_cancelled)
         bus.subscribe(FillEvent, self._on_fill)
         bus.subscribe(PortfolioUpdateEvent, self._on_portfolio_update)
+        bus.subscribe(TargetEvent, self._on_target)
+
+    def _now(self) -> str:
+        return self._clock().astimezone(UTC).isoformat(timespec="seconds")
 
     def _insert(self, table: str, *values: object) -> None:
         placeholders = ",".join("?" * (len(values) + 1))
@@ -227,6 +238,5 @@ class SQLiteWriter:
             ],
         )
 
-
-def _now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
+    def _on_target(self, e: TargetEvent) -> None:
+        self._insert("targets", e.symbol, e.timestamp.isoformat(), e.target)

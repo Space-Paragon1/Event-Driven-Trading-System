@@ -422,6 +422,7 @@ export APCA_API_SECRET_KEY=...
 trading paper --symbols SPY --dry-run           # live bars, simulated fills
 trading paper --symbols SPY,QQQ --strategy momentum_rotation --sizing percent --percent 50
 trading paper --config my.yaml --timeframe 15Min --warmup 200
+trading paper --config my.yaml --resume         # continue after a stop or a crash
 ```
 
 The client only talks to Alpaca's paper endpoint. There is no way to point it at a
@@ -437,13 +438,15 @@ paper:
   poll_seconds: null     # null = a quarter of a bar, between 5 and 60 s (--poll)
   settle_seconds: 5.0    # wait after a bar ends before treating it as complete
   feed: iex              # iex (free) | sip (subscription) (--feed)
+  resume: false          # continue the latest session on the same symbols (--resume)
 ```
 
 A session runs in four steps:
 
-1. **Pre-flight.** The paper account must be active and hold no positions or open orders in
-   the traded symbols, because the strategy starts flat with a virtual account of
-   `portfolio.starting_cash`.
+1. **Pre-flight.** The paper account must be active. A new session must find no positions
+   or open orders in the traded symbols, because the strategy starts flat with a virtual
+   account of `portfolio.starting_cash`. A resumed session starts where the last one
+   stopped instead (see below).
 2. **Warm-up.** The last `--warmup` completed bars go to the strategy and indicators only,
    never to the portfolio. Each symbol's last warm-up signal is then traded straight away,
    so the strategy starts in its current position: buy-and-hold buys at once, and a
@@ -475,7 +478,33 @@ How orders reach the broker:
 - `--dry-run` runs the backtest's execution simulator on the live bars and sends nothing.
   `--feed` picks Alpaca's free `iex` data (the default) or paid `sip` data.
 
-Each session is stored in SQLite as a run of kind `paper`.
+Each session is stored in SQLite as a run of kind `paper` (`dry-run` for dry runs).
+
+### Resuming a session
+
+A trader that runs unattended gets restarted: after a deploy, a crash or a reboot.
+`--resume` (or `paper.resume: true`) continues the latest session stored for the same
+symbols instead of starting flat:
+
+1. **Rebuild.** The previous session's virtual cash and positions are rebuilt from where it
+   started, plus every fill of its orders as the broker reports them. That includes fills
+   the run store never saw, such as a stop that filled while the trader was down.
+2. **Check.** The rebuilt positions must match the paper account's, and every open order in
+   the symbols must be the previous session's. If not, it refuses to start and changes
+   nothing.
+3. **Take over.** The previous session's open orders are cancelled. The new session starts
+   holding its positions at their average cost, and places their stop-losses and
+   take-profits again. An ATR stop keeps its level, since the ATR it was set with is gone.
+   The exits are back at the broker within a loop, usually a second or two.
+4. **Carry on.** The order manager takes up the targets the previous session was still
+   working towards. A position already at its target sends nothing, so nothing is bought
+   twice. An entry that a stop or a crash interrupted is completed. A position closed by a
+   protective exit stays closed until the next signal, as in a backtest. Of the warm-up
+   signals, only those from bars the previous session never saw are acted on.
+
+With no earlier session it starts a new one, so a deployed trader can always run with
+`--resume`. Sessions chain through the `resumed_from` column of the `runs` table. Only one
+trader should work a given account and set of symbols at a time.
 
 ## Configuration
 
@@ -530,7 +559,9 @@ symbol's own buy-and-hold return.
 
 Each run writes to SQLite (`--db PATH`, `--no-db` to disable). The `runs` table holds the
 config and final report as JSON, and its `kind` column says whether the run was a
-`backtest` or a `paper` session. Every other event table is keyed by `run_id`. A backtest
+`backtest`, a `paper` session or a `dry-run`; a resumed paper session names the one it
+continued in `resumed_from`. Every other event table is keyed by `run_id`, including
+`targets`, which records the order manager's target position for each symbol. A backtest
 is a single transaction, so a crash leaves nothing behind; a paper session commits as it
 goes. Sweeps and walk-forward runs go to the `sweeps` and `sweep_results` tables.
 
@@ -601,9 +632,9 @@ These are deliberate scope limits, not oversights:
 - The synthetic calendar skips weekends but not market holidays.
 - Yahoo Finance data is split/dividend-adjusted and unofficial. Use CSV for data you
   control.
-- A restarted paper trader does not resume an earlier session: it refuses to start while
-  the account holds positions or open orders in its symbols, including exits it left
-  resting.
+- A resumed paper session cancels and replaces the previous session's exits, leaving its
+  positions without them for a second or two. Its realized P&L and trade statistics start
+  afresh, and its drawdown is measured from the equity it resumed with.
 - Alpaca bars are unadjusted, so a split during warm-up or a session distorts indicators.
 
 The [roadmap](ROADMAP.md) tracks what comes next.

@@ -244,6 +244,8 @@ class BrokerExecution:
 
     def _on_fill(self, event: FillEvent) -> None:
         self._delivered[event.symbol] = self._delivered.get(event.symbol, 0) + event.signed_quantity
+        if event.carried:  # held at the broker since an earlier session
+            self._positions[event.symbol] = self.position(event.symbol) + event.signed_quantity
 
     def _on_approved(self, event: ApprovedOrderEvent) -> None:
         base = self._bases.pop(event.order_id, self._delivered.get(event.symbol, 0))

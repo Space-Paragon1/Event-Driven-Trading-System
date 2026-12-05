@@ -367,6 +367,17 @@ def test_paper_reads_its_config_section(
     assert paper_broker.feeds == ["sip", "iex"]  # type: ignore[attr-defined]
 
 
+def test_paper_resume_continues_the_stored_session(
+    paper_broker: FakeBroker, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = tmp_path / "paper.db"
+    args = ["paper", "--symbols", "SPY", "--warmup", "3", "--iterations", "1", "--db", str(db)]
+    assert main([*args, "--json", "-q"]) == EXIT_OK
+    first = json.loads(capsys.readouterr().out)["run_id"]
+    assert main([*args, "--resume", "--json", "-q"]) == EXIT_OK
+    assert json.loads(capsys.readouterr().out)["resumed_from"] == first
+
+
 def test_paper_without_credentials_is_a_usage_error(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -6,7 +6,7 @@ import dataclasses
 import json
 import sqlite3
 from contextlib import closing
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +17,8 @@ from trading.config import BacktestConfig
 from trading.errors import BrokerError, ConfigError, TradingError
 from trading.events.types import Direction, MarketDataEvent
 from trading.live.alpaca import BrokerOrder, BrokerPosition
-from trading.live.trader import PaperTrader
+from trading.live.trader import PaperResult, PaperTrader
+from trading.persistence.sqlite_writer import SQLiteWriter
 from trading.signal.base import Signal, Strategy
 
 DAY = 86_400.0
@@ -55,7 +56,8 @@ def _trader(
     kwargs.setdefault("max_iterations", 4)
     kwargs.setdefault("strategy", AlwaysLong())
     kwargs.setdefault("sleep", clock.sleep)
-    return PaperTrader(config or _config(), broker, clock=clock, run_id="t1", **kwargs)
+    kwargs.setdefault("run_id", "t1")
+    return PaperTrader(config or _config(), broker, clock=clock, **kwargs)
 
 
 def _db_rows(db: Path, sql: str) -> list[tuple[Any, ...]]:
@@ -324,6 +326,242 @@ def test_ctrl_c_ends_the_session_cleanly(caplog: pytest.LogCaptureFixture) -> No
     assert "positions: flat" in str(result)
 
 
+# --------------------------------------------------------------------------- resuming
+
+
+def _stored(tmp_path: Path, **overrides: Any) -> BacktestConfig:
+    db = str(tmp_path / "paper.db")
+    return _config(**{"persistence.enabled": True, "persistence.db_path": db, **overrides})
+
+
+def _resume(broker: FakeBroker, clock: FakeClock, config: BacktestConfig, **kw: Any) -> PaperResult:
+    kw.setdefault("run_id", "t2")
+    kw.setdefault("max_iterations", 2)
+    return _trader(broker, clock, config, resume=True, **kw).run()
+
+
+EXITS = {"exits.stop_loss_pct": 5.0, "exits.take_profit_pct": 10.0}
+
+
+def test_a_resumed_session_holds_the_position_without_trading_it_again(tmp_path: Path) -> None:
+    broker, clock = _world()
+    broker.fill_on_submit = 100.0
+    config = _stored(tmp_path, **EXITS)
+    _trader(broker, clock, config, max_iterations=2).run()  # long 100 at 100, OCO exit resting
+    assert broker.open_in("AAPL") == ["b2", "b2-sl"]
+
+    result = _resume(broker, clock, config)
+    assert result.resumed_from == "t1"
+    assert broker.cancelled == ["b2"]  # the first session's exit, replaced by this one's
+    (oco,) = broker.submitted[2:]
+    assert (oco["client_order_id"], oco["quantity"], oco["stop_price"]) == ("t2-X000002", 100, 95.0)
+    assert broker.open_in("AAPL") == ["b3", "b3-sl"]
+    assert result.positions == {"AAPL": 100}
+    assert result.report is not None
+    assert result.report.starting_equity == 90_000 + 100 * 105  # marked at the last close
+    assert result.report.total_fills == 0
+
+    db = tmp_path / "paper.db"
+    ((resumed_from, config_json),) = _db_rows(
+        db, "SELECT resumed_from, config_json FROM runs WHERE run_id = 't2'"
+    )
+    assert resumed_from == "t1"
+    assert json.loads(config_json)["portfolio"]["starting_cash"] == 100_000  # cash + cost
+    carried = "SELECT order_id, quantity, fill_price FROM fills WHERE run_id = 't2'"
+    assert _db_rows(db, carried) == [("carried", 100, 100.0)]
+
+
+def test_sessions_can_be_resumed_one_after_another(tmp_path: Path) -> None:
+    broker, clock = _world()
+    broker.fill_on_submit = 100.0
+    config = _stored(tmp_path, **EXITS)
+    _trader(broker, clock, config, max_iterations=2).run()
+    _resume(broker, clock, config, run_id="t2")
+    result = _resume(broker, clock, config, run_id="t3")
+    assert result.resumed_from == "t2"
+    assert result.positions == {"AAPL": 100}
+    assert [o["order_type"] for o in broker.submitted] == ["market", "oco", "oco", "oco"]
+    assert broker.cancelled == ["b2", "b3"]
+    chain = "SELECT run_id, resumed_from FROM runs ORDER BY started_at"
+    assert _db_rows(tmp_path / "paper.db", chain) == [("t1", None), ("t2", "t1"), ("t3", "t2")]
+
+
+def test_a_stop_that_filled_while_the_trader_was_down_is_counted(tmp_path: Path) -> None:
+    broker, clock = _world()
+    broker.fill_on_submit = 100.0
+    config = _stored(tmp_path, **{"exits.stop_loss_pct": 5.0, "strategy.type": "buy_and_hold"})
+    _trader(broker, clock, config, strategy=None, max_iterations=2).run()
+    assert broker.open_in("AAPL") == ["b2"]
+    broker.set("b2", status="filled", filled=100, avg=94.5)  # stopped out overnight
+
+    result = _resume(broker, clock, config, strategy=None)
+    assert len(broker.submitted) == 2  # not bought back: the stop ended buy-and-hold's target
+    assert result.positions == {"AAPL": 0}
+    assert result.report is not None
+    assert result.report.starting_equity == 100_000 - 100 * 100 + 100 * 94.5
+
+
+def test_a_stop_out_during_the_session_is_not_undone_by_resuming(tmp_path: Path) -> None:
+    broker, clock = _world()
+    broker.fill_on_submit = 100.0
+    config = _stored(tmp_path, **{"exits.stop_loss_pct": 5.0, "strategy.type": "buy_and_hold"})
+
+    def sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        if broker.open_in("AAPL") == ["b2"]:
+            broker.set("b2", status="filled", filled=100, avg=94.5)
+
+    _trader(broker, clock, config, strategy=None, max_iterations=3, sleep=sleep).run()
+    targets = "SELECT target FROM targets WHERE run_id = 't1'"
+    assert _db_rows(tmp_path / "paper.db", targets) == [(100,), (None,)]
+    result = _resume(broker, clock, config, strategy=None)
+    assert len(broker.submitted) == 2
+    assert result.positions == {"AAPL": 0}
+
+
+def test_a_stored_run_without_its_cash_cannot_be_resumed(tmp_path: Path) -> None:
+    broker, clock = _world()
+    config = _stored(tmp_path)
+    SQLiteWriter(config.persistence.db_path, "old").close()  # creates the schema
+    with closing(sqlite3.connect(config.persistence.db_path)) as conn:
+        conn.execute(
+            "INSERT INTO runs (run_id, started_at, symbols, strategy, config_json, kind) "
+            "VALUES ('old', '2024-01-01T00:00:00+00:00', 'AAPL', 'x', '{}', 'paper')"
+        )
+        conn.commit()
+    with pytest.raises(TradingError, match=r"run old has no portfolio\.starting_cash"):
+        _resume(broker, clock, config)
+
+
+@pytest.mark.parametrize("filled", [0, 60])
+def test_a_resumed_session_finishes_an_interrupted_entry(tmp_path: Path, filled: int) -> None:
+    broker, clock = _world()
+    config = _stored(tmp_path, **{"strategy.type": "buy_and_hold"})
+
+    def sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        if filled:
+            broker.set("b1", status="partially_filled", filled=filled, avg=100.0)
+
+    _trader(broker, clock, config, strategy=None, max_iterations=2, sleep=sleep).run()
+    assert broker.cancelled == ["b1"]  # the trader stopped before the entry finished
+
+    broker.fill_on_submit = 100.0
+    result = _resume(broker, clock, config, strategy=None)
+    (rest,) = broker.submitted[1:]
+    assert (rest["client_order_id"], rest["side"], rest["quantity"]) == (
+        "t2-O000001", "buy", 100 - filled,
+    )  # fmt: skip
+    assert result.positions == {"AAPL": 100}
+
+
+class LongUntil(Strategy):
+    """Long until *last_long*, flat afterwards."""
+
+    name = "long_until"
+
+    def __init__(self, last_long: datetime) -> None:
+        super().__init__()
+        self.last_long = last_long
+
+    def on_bar(self, bar: MarketDataEvent) -> Signal:
+        return (Direction.BUY if bar.timestamp <= self.last_long else Direction.EXIT), 1.0
+
+
+def test_a_signal_from_while_the_trader_was_down_is_acted_on(tmp_path: Path) -> None:
+    broker, clock = _world()
+    broker.fill_on_submit = 100.0
+    config = _stored(tmp_path)
+    strategy = LongUntil(DAY0 + timedelta(days=6))
+    _trader(broker, clock, config, strategy=strategy, max_iterations=2).run()  # to bar 5
+    clock.sleep(2 * DAY)  # down while bars 6 (BUY) and 7 (EXIT) complete
+
+    result = _resume(broker, clock, config, strategy=LongUntil(DAY0 + timedelta(days=6)))
+    (exit_order,) = broker.submitted[1:]
+    assert (exit_order["client_order_id"], exit_order["side"]) == ("t2-O000001", "sell")
+    assert result.positions == {"AAPL": 0}
+
+
+def test_an_atr_stop_keeps_its_level(tmp_path: Path) -> None:
+    broker, clock = _world()
+    broker.fill_on_submit = 100.0
+    config = _stored(tmp_path, **{"exits.stop_loss_atr": 2.0, "exits.atr_period": 2})
+    _trader(broker, clock, config, max_iterations=2).run()
+    first_stop = broker.submitted[1]["stop_price"]
+    broker.bars["AAPL"] = [  # far more volatile since: a new ATR stop would be much wider
+        dataclasses.replace(b, high=b.close + 10, low=b.close - 10) for b in broker.bars["AAPL"]
+    ]
+    _resume(broker, clock, config)
+    assert broker.submitted[-1]["order_type"] == "stop"
+    assert broker.submitted[-1]["stop_price"] == first_stop == 98.0
+
+
+def test_resuming_refuses_positions_the_previous_session_does_not_explain(
+    tmp_path: Path,
+) -> None:
+    broker, clock = _world()
+    broker.fill_on_submit = 100.0
+    config = _stored(tmp_path, **EXITS)
+    _trader(broker, clock, config, max_iterations=2).run()
+    broker.positions = [BrokerPosition("AAPL", 10, 50.0)]  # bought by hand
+    with pytest.raises(TradingError, match=r"holds AAPL \+110 where it accounts for \+100"):
+        _resume(broker, clock, config)
+    assert broker.cancelled == []  # its exits still protect the position
+
+
+def test_resuming_refuses_orders_the_previous_session_did_not_place(tmp_path: Path) -> None:
+    broker, clock = _world()
+    config = _stored(tmp_path)
+    broker.fill_on_submit = 100.0
+    _trader(broker, clock, config, max_iterations=2).run()
+    broker.open_orders = [BrokerOrder("x", "manual", "AAPL", "sell", "new", 1, 0, None, None)]
+    with pytest.raises(TradingError, match="open orders in AAPL that session t1 did not place"):
+        _resume(broker, clock, config)
+
+
+def test_resuming_gives_up_on_orders_that_will_not_cancel(tmp_path: Path) -> None:
+    broker, clock = _world()
+    broker.fill_on_submit = 100.0
+    config = _stored(tmp_path, **EXITS)
+    _trader(broker, clock, config, max_iterations=2).run()
+    broker.cancel_status = "pending_cancel"
+    slept = len(clock.sleeps)
+    with pytest.raises(TradingError, match=r"b2, b2-sl did not cancel within 30 s"):
+        _resume(broker, clock, config)
+    assert clock.sleeps[slept:] == [1.0] * 29
+
+
+def test_resuming_with_no_earlier_session_starts_a_new_one(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    broker, clock = _world()
+    broker.fill_on_submit = 100.0
+    with caplog.at_level("INFO", logger="trading.live.trader"):
+        result = _resume(broker, clock, _stored(tmp_path))
+    assert result.resumed_from is None
+    assert "No earlier paper session on AAPL to resume" in caplog.text
+    assert result.positions == {"AAPL": 100}
+
+
+def test_a_dry_run_is_never_resumed_and_never_resumes(tmp_path: Path) -> None:
+    broker, clock = _world()
+    broker.fill_on_submit = 100.0
+    config = _stored(tmp_path)
+    _trader(broker, clock, config, dry_run=True, max_iterations=2).run()
+    assert _db_rows(tmp_path / "paper.db", "SELECT kind FROM runs") == [("dry-run",)]
+    assert _resume(broker, clock, config).resumed_from is None
+    assert _resume(broker, clock, config, run_id="t3", dry_run=True).resumed_from is None
+
+
+def test_a_session_on_other_symbols_is_not_resumed(tmp_path: Path) -> None:
+    broker, clock = _world(5.5, "AAPL", "MSFT")
+    config = _stored(tmp_path)
+    _trader(broker, clock, config, max_iterations=1).run()
+    both = config.with_overrides({"simulation.symbols": ["MSFT", "AAPL"]})
+    _trader(broker, clock, both, run_id="t2", max_iterations=1).run()
+    assert _resume(broker, clock, config, run_id="t3").resumed_from == "t1"
+
+
 # --------------------------------------------------------------------------- settings and output
 
 
@@ -335,6 +573,7 @@ def test_ctrl_c_ends_the_session_cleanly(caplog: pytest.LogCaptureFixture) -> No
         ({"max_iterations": 0}, "max_iterations"),
         ({"settle_seconds": -1.0}, r"paper\.settle_seconds"),
         ({"poll_seconds": 0.0}, r"paper\.poll_seconds"),
+        ({"resume": True}, "resuming a session needs persistence"),
     ],
 )
 def test_invalid_settings_are_rejected(kwargs: dict[str, Any], message: str) -> None:
@@ -379,6 +618,7 @@ def test_result_summary() -> None:
     assert result.report is not None
     assert result.to_dict() == {
         "run_id": "t1",
+        "resumed_from": None,
         "strategy": "always_long",
         "symbols": ["AAPL"],
         "timeframe": "1Day",

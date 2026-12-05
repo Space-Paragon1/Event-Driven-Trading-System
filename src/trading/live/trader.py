@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import logging
+import math
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar
 
 from trading.backtest.engine import (
     WarmupSignals,
@@ -19,11 +20,21 @@ from trading.backtest.engine import (
 from trading.bus.event_bus import Component, EventBus
 from trading.config import TIMEFRAME_PERIODS_PER_YEAR, BacktestConfig
 from trading.errors import BrokerError, ConfigError, TradingError
-from trading.events.types import EndOfBarEvent, MarketDataEvent
-from trading.live.alpaca import Account, BrokerOrder, BrokerPosition
+from trading.events.types import CARRIED, Direction, EndOfBarEvent, FillEvent, MarketDataEvent
+from trading.live.alpaca import Account
 from trading.live.execution import Broker, BrokerExecution
+from trading.live.resume import (
+    PreviousSession,
+    ResumedState,
+    SessionBroker,
+    find_previous_session,
+    reconcile,
+)
 from trading.market_data.feed import MemoryFeed, merge_feeds
+from trading.market_data.state import MarketState
 from trading.metrics.calculator import PerformanceMetrics, PerformanceReport
+from trading.order_manager.exits import ExitManager
+from trading.order_manager.manager import OrderManager
 from trading.persistence.sqlite_writer import SQLiteWriter
 from trading.signal.base import AnyStrategy
 from trading.signal.registry import build_strategy
@@ -32,17 +43,15 @@ log = logging.getLogger(__name__)
 
 MAX_CONSECUTIVE_ERRORS = 5
 
+_C = TypeVar("_C")
 
-class PaperBroker(Broker, Protocol):
+
+class PaperBroker(Broker, SessionBroker, Protocol):
     """Everything the paper trader needs from a broker (see :class:`AlpacaClient`)."""
 
     def get_account(self) -> Account: ...
 
     def get_clock(self) -> dict[str, Any]: ...
-
-    def get_positions(self) -> list[BrokerPosition]: ...
-
-    def list_open_orders(self, symbols: Sequence[str]) -> list[BrokerOrder]: ...
 
     def get_bars(
         self,
@@ -66,10 +75,12 @@ class PaperResult:
     bars: int  # slices traded on
     report: PerformanceReport | None
     positions: Mapping[str, int]
+    resumed_from: str | None = None  # the session this one continued
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "run_id": self.run_id,
+            "resumed_from": self.resumed_from,
             "strategy": self.strategy,
             "symbols": list(self.symbols),
             "timeframe": self.timeframe,
@@ -83,9 +94,10 @@ class PaperResult:
     def __str__(self) -> str:
         mode = "dry run (simulated fills)" if self.dry_run else "Alpaca paper account"
         held = ", ".join(f"{s} {q:+d}" for s, q in self.positions.items() if q) or "flat"
+        resumed = f", resuming {self.resumed_from}" if self.resumed_from else ""
         head = (
             f"\nPaper session {self.run_id}: {self.strategy} on {', '.join(self.symbols)} "
-            f"({self.timeframe} bars, {mode})\n"
+            f"({self.timeframe} bars, {mode}{resumed})\n"
             f"  {self.bars} new bar(s) traded after {self.warmup_bars} warm-up bar(s); "
             f"positions: {held}\n"
         )
@@ -111,11 +123,22 @@ class PaperTrader:
     waiting for its next signal.
 
     The strategy trades a virtual account of ``portfolio.starting_cash``
-    inside the paper account. To keep the two in step, the trader refuses to
-    start while the paper account holds positions or open orders in the
+    inside the paper account. To keep the two in step, a new session refuses
+    to start while the paper account holds positions or open orders in the
     traded symbols. On exit (``max_iterations`` reached, Ctrl-C or an error)
     it cancels its open orders but leaves protective exits resting at the
     broker, because positions are left as they are.
+
+    **Resuming** (``resume``, ``paper.resume``) continues the latest session
+    stored for the same symbols instead (see :mod:`trading.live.resume`):
+    its virtual cash and positions are rebuilt from the broker's fills and
+    must match the paper account, its open orders are cancelled, and the
+    new session starts holding its positions. Their protective exits are
+    placed again (ATR stops keep their level), and the order manager takes
+    up the targets the previous session was still working towards, ordering
+    any shortfall an interrupted order left. Only warm-up signals from bars
+    the previous session never saw are carried into trading. With no
+    earlier session, it starts a new one.
 
     With ``dry_run`` the bars are live but fills come from the execution
     simulator, and nothing is sent to the broker.
@@ -134,6 +157,9 @@ class PaperTrader:
         settle_seconds: Overrides ``paper.settle_seconds``, the wait after a
                         bar's end before treating it as complete.
         dry_run:        Simulate fills instead of sending orders.
+        resume:         Overrides ``paper.resume``: continue the latest session
+                        stored for the same symbols. Needs persistence; a
+                        dry run ignores it.
         max_iterations: Stop after this many loops (default: run until interrupted).
         clock:          Current time, timezone-aware (injectable for tests).
         sleep:          Sleep function (injectable for tests).
@@ -151,6 +177,7 @@ class PaperTrader:
         poll_seconds: float | None = None,
         settle_seconds: float | None = None,
         dry_run: bool = False,
+        resume: bool | None = None,
         max_iterations: int | None = None,
         clock: Callable[[], datetime] | None = None,
         sleep: Callable[[float], None] = time.sleep,
@@ -165,9 +192,16 @@ class PaperTrader:
                 "paper.warmup_bars": warmup_bars,
                 "paper.poll_seconds": poll_seconds,
                 "paper.settle_seconds": settle_seconds,
+                "paper.resume": resume,
             }
         )
         paper = config.paper
+        if paper.resume and dry_run:
+            log.info("A dry run starts a new session; paper.resume is ignored")
+            config = config.with_overrides({"paper.resume": False})
+            paper = config.paper
+        if paper.resume and not config.persistence.enabled:
+            raise ConfigError("resuming a session needs persistence: it is read from the run store")
         if config.metrics.periods_per_year is None:
             config = config.with_overrides(
                 {"metrics.periods_per_year": TIMEFRAME_PERIODS_PER_YEAR[paper.timeframe]}
@@ -181,6 +215,7 @@ class PaperTrader:
         self.poll_seconds = paper.poll_seconds or default_poll
         self.settle = timedelta(seconds=paper.settle_seconds)
         self.dry_run = dry_run
+        self.resume = paper.resume
         self.max_iterations = max_iterations
         self._clock = clock or (lambda: datetime.now(UTC))
         self._sleep = sleep
@@ -195,25 +230,13 @@ class PaperTrader:
     def run(self) -> PaperResult:
         """Trade until ``max_iterations`` loops have run or the user presses Ctrl-C."""
         cfg = self.config
+        previous: PreviousSession | None = None
         if not self.dry_run:
-            self._preflight()
+            previous = self._preflight()
         self._log_clock()
 
         strategy = self._strategy or build_strategy(cfg.strategy, cfg.simulation.seed, self.symbols)
         market = build_market_state(cfg)
-        broker_exec = (
-            None
-            if self.dry_run
-            else BrokerExecution(self.broker, prefix=self.run_id, clock=self._clock)
-        )
-        execution: Component = broker_exec if broker_exec is not None else build_simulator(cfg)
-        metrics = PerformanceMetrics(
-            starting_equity=cfg.portfolio.starting_cash,
-            periods_per_year=cfg.periods_per_year,
-            risk_free_rate=cfg.metrics.risk_free_rate,
-        )
-        components = build_components(cfg, strategy, execution, market=market, metrics=metrics)
-
         warm = EventBus()
         market.register(warm)
         strategy.register(warm)
@@ -225,21 +248,61 @@ class PaperTrader:
             warmed += 1
         log.info("Warmed up on %d bar(s); trading from the next completed bar", warmed)
 
+        # Take over from the previous session as late as possible: from here
+        # until the first loop rests them again, its positions have no exits.
+        resumed: ResumedState | None = None
+        equity = cfg.portfolio.starting_cash
+        if previous is not None:
+            resumed = reconcile(
+                self.broker, previous, self.symbols, bar=self.bar, sleep=self._sleep
+            )
+            log.info("Resuming session %s: %s", previous.run_id, resumed.describe())
+            # The carried positions are bought back at cost, leaving the cash they had.
+            cfg = cfg.with_overrides({"portfolio.starting_cash": resumed.cash + resumed.cost})
+            equity = _marked_equity(resumed, market)
+
+        broker_exec = (
+            None
+            if self.dry_run
+            else BrokerExecution(self.broker, prefix=self.run_id, clock=self._clock)
+        )
+        execution: Component = broker_exec if broker_exec is not None else build_simulator(cfg)
+        metrics = PerformanceMetrics(
+            starting_equity=equity,
+            periods_per_year=cfg.periods_per_year,
+            risk_free_rate=cfg.metrics.risk_free_rate,
+        )
+        components = build_components(
+            cfg, strategy, execution, market=market, metrics=metrics, starting_equity=equity
+        )
+        if resumed is not None and cfg.exits.stop_loss_atr is not None:
+            exits = _find(components, ExitManager)
+            for symbol, stop in resumed.stops.items():
+                exits.keep_stop(symbol, stop)  # the ATR it was set with is gone
+
         bus = EventBus()
         for component in components:
             component.register(bus)
         writer: SQLiteWriter | None = None
         if cfg.persistence.enabled:
-            writer = SQLiteWriter(cfg.persistence.db_path, self.run_id)
+            writer = SQLiteWriter(cfg.persistence.db_path, self.run_id, clock=self._clock)
             writer.start_run(
-                symbols=self.symbols, strategy=strategy.name, config=cfg.to_dict(), kind="paper"
+                symbols=self.symbols,
+                strategy=strategy.name,
+                config=cfg.to_dict(),
+                kind="dry-run" if self.dry_run else "paper",
+                resumed_from=previous.run_id if previous else None,
             )
             writer.register(bus)
 
         traded = 0
         ok = False
         try:
-            carried.replay(bus)
+            if resumed is not None:
+                _take_over(bus, resumed, components, at=carried.last_bar or self._clock())
+            carried.replay(bus, after=previous.seen_until if previous else None)
+            if writer is not None:
+                writer.commit()  # what the next session resumes from
             traded = self._loop(bus, broker_exec, writer)
             ok = True
         finally:
@@ -265,20 +328,28 @@ class PaperTrader:
             bars=traded,
             report=report,
             positions={s.symbol: s.final_position for s in metrics.symbol_stats()},
+            resumed_from=previous.run_id if previous else None,
         )
 
     # ------------------------------------------------------------------ steps
 
-    def _preflight(self) -> None:
+    def _preflight(self) -> PreviousSession | None:
+        """Check the account; return the session to resume, if resuming one."""
         account = self.broker.get_account()
         if account.status != "ACTIVE" or account.trading_blocked:
             raise TradingError(f"the paper account cannot trade (status {account.status})")
+        if self.resume:
+            previous = find_previous_session(self.config.persistence.db_path, self.symbols)
+            if previous is not None:
+                return previous  # its positions and orders are checked when reconciling
+            log.info("No earlier paper session on %s to resume; starting a new one", self._names)
         held = [p for p in self.broker.get_positions() if p.symbol in self.symbols and p.quantity]
         if held:
             listed = ", ".join(f"{p.symbol} ({p.quantity:+d})" for p in held)
             raise TradingError(
-                f"the paper account already holds {listed}. The strategy starts flat; "
-                "close these positions first or trade other symbols."
+                f"the paper account already holds {listed}. A new session starts flat; "
+                "close these positions first, trade other symbols, or --resume the session "
+                "that holds them."
             )
         open_orders = self.broker.list_open_orders(self.symbols)
         if open_orders:
@@ -292,6 +363,11 @@ class PaperTrader:
                 cash,
                 account.buying_power,
             )
+        return None
+
+    @property
+    def _names(self) -> str:
+        return ", ".join(self.symbols)
 
     def _log_clock(self) -> None:
         try:
@@ -380,6 +456,41 @@ class PaperTrader:
 
     def _complete(self, bar: MarketDataEvent, now: datetime) -> bool:
         return bar.timestamp + self.bar + self.settle <= now
+
+
+def _take_over(
+    bus: EventBus, resumed: ResumedState, components: Sequence[Component], *, at: datetime
+) -> None:
+    """Open the session holding the previous one's positions, and resume its targets."""
+    for n, (symbol, pos) in enumerate(sorted(resumed.positions.items()), start=1):
+        bus.publish(
+            FillEvent(
+                symbol=symbol,
+                timestamp=at,
+                fill_id=f"C{n:06d}",
+                order_id=CARRIED,
+                direction=Direction.BUY if pos.quantity > 0 else Direction.SELL,
+                quantity=abs(pos.quantity),
+                fill_price=pos.avg_cost,
+                commission=0.0,
+            )
+        )
+    bus.run()  # every component now holds the positions; exits are placed for them
+    if resumed.targets:
+        _find(components, OrderManager).resume(resumed.targets, at)
+        bus.run()
+
+
+def _marked_equity(resumed: ResumedState, market: MarketState) -> float:
+    """The resumed account's equity at the last warm-up closes."""
+    return resumed.cash + math.fsum(
+        pos.quantity * (market.last_close(symbol) or pos.avg_cost)
+        for symbol, pos in resumed.positions.items()
+    )
+
+
+def _find(components: Sequence[Component], kind: type[_C]) -> _C:
+    return next(c for c in components if isinstance(c, kind))
 
 
 def _publish_slice(bus: EventBus, timestamp: datetime, bars: Sequence[MarketDataEvent]) -> None:
