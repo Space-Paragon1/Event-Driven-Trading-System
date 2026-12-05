@@ -149,9 +149,9 @@ each release phase brings the README and changelog up to date with everything be
 - [x] Benchmark-relative metrics: alpha, beta, information ratio
 - [x] Bootstrap confidence intervals for Sharpe ratio and return
 - [x] Multiple-testing correction for sweeps (deflated Sharpe ratio)
-- [ ] Walk-forward study of every built-in strategy on 10+ years of a liquid ETF basket,
+- [x] Walk-forward study of every built-in strategy on 10+ years of a liquid ETF basket,
       after costs
-- [ ] Research report in `docs/research/`, negative results included, rebuilt by one command
+- [x] Research report in `docs/research/`, negative results included, rebuilt by one command
 
 ## Phase 9: Docs and distribution (1.0.0)
 

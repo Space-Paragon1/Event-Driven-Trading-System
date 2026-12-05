@@ -17,6 +17,14 @@ All notable changes to this project are documented here. The format follows
   out-of-sample report chains each test window's benchmark, as it chains their equity.
   `PerformanceMetrics.benchmark_curve()` returns the benchmark's value at each bar, as
   does `BacktestResult.benchmark_curve`.
+- **`trading study SPEC`** runs a research study described in YAML (a base config, the
+  walk-forward windows, and each strategy's overrides and grid): it walks every strategy
+  forward, sweeps each over the whole period, and writes `README.md` and `equity.png`:
+  out-of-sample results with bootstrap intervals, benchmark-relative metrics, generated
+  findings, the whole-period sweep with its deflated Sharpe ratio, every fold, and the
+  checksums of the cached data. `make research` rebuilds
+  [`docs/research/`](docs/research/README.md), a study of every built-in strategy over
+  2010–2024 on eight liquid ETFs, after costs. None beat buy and hold out of sample.
 - **Deflated Sharpe ratio for sweeps** (Bailey and López de Prado, 2014): after the best
   run, a sweep prints the probability that its true Sharpe ratio is above zero, measured
   against the best Sharpe ratio luck alone would reach in as many trials and allowing for

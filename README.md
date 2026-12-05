@@ -80,6 +80,7 @@ trading --config my.yaml -v                             # full config, log every
 | `trading runs` | List stored runs, sweeps and paper sessions |
 | `trading health` | Check a paper trader's heartbeat, for container health checks |
 | `trading compare` | Compare a paper session with a backtest over the same bars |
+| `trading study` | Walk every strategy of a study forward and write up the results |
 
 `python -m trading` works too, as does `python main.py` from a checkout. `trading-backtest`,
 the command's name before 0.3.0, still works. Run `trading COMMAND --help` for every
@@ -509,6 +510,28 @@ bootstrap each run.
 
 `trading runs` lists stored backtests, paper sessions, sweeps and walk-forward runs, newest
 first.
+
+### The study
+
+[`docs/research/`](docs/research/README.md) walks every built-in strategy forward over 15
+years of eight liquid ETFs (pairs trades EWA against EWC), after commissions, spread,
+slippage and market impact. Out of sample, none beat buying and holding the same ETFs,
+and only buy and hold had a 95 % interval for its Sharpe ratio above zero:
+
+| Strategy | CAGR | Sharpe | Sharpe 95 % CI |
+|---|--:|--:|--:|
+| `buy_and_hold` | +7.49 % | 0.63 | 0.07 to 1.27 |
+| `momentum_rotation` | +5.29 % | 0.49 | -0.03 to 1.07 |
+| `rsi` | +4.44 % | 0.45 | -0.13 to 1.10 |
+| `ma_crossover` | +3.22 % | 0.41 | -0.17 to 1.11 |
+| `pairs` | +0.85 % | 0.21 | -0.23 to 0.71 |
+| `random` | +0.58 % | 0.12 | -0.40 to 0.69 |
+
+The built-in strategies are examples of the engine, not edges. The report is generated, so
+`make research` rebuilds it, and the bars it read are cached with checksums so the rebuild
+runs offline. `trading study SPEC` runs any study described the same way: a base config,
+the walk-forward windows, and the strategies with their grids
+([`docs/research/study.yaml`](docs/research/study.yaml)).
 
 ## Paper trading
 

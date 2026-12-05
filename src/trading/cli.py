@@ -40,7 +40,7 @@ EXIT_INTERRUPTED = 130
 
 PROG = "trading"
 LOG_FORMAT_ENV = "TRADING_LOG_FORMAT"  # the default for --log-format
-COMMANDS = ("run", "sweep", "walk-forward", "paper", "runs", "health", "compare")
+COMMANDS = ("run", "sweep", "walk-forward", "paper", "runs", "health", "compare", "study")
 
 _EPILOG = f"""\
 commands:
@@ -81,6 +81,8 @@ def build_parser(command: str = "run") -> argparse.ArgumentParser:
         return _health_parser()
     if command == "compare":
         return _compare_parser()
+    if command == "study":
+        return _study_parser()
 
     descriptions = {
         "run": "Run an event-driven backtest. Options override values from --config.",
@@ -200,6 +202,40 @@ def _paper_parser() -> argparse.ArgumentParser:
         cache_dir=None,
     )  # fmt: skip
     return p
+
+
+def _study_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog=f"{PROG} study",
+        description=(
+            "Run a research study: walk every strategy it lists forward on the same data, "
+            "sweep each over the whole period, and write the results up as a report."
+        ),
+        epilog="The report is README.md, with equity.png when matplotlib is installed.",
+    )
+    p.add_argument("spec", type=Path, help="the study's YAML file")
+    p.add_argument("--out", type=Path, metavar="DIR",
+                   help="where to write the report (default: the study's directory)")  # fmt: skip
+    p.add_argument("--jobs", "-j", type=int, default=0, metavar="N",
+                   help="worker processes (default: all CPUs)")  # fmt: skip
+    _add_verbosity(p)
+    return p
+
+
+def _cmd_study(args: argparse.Namespace) -> int:
+    from trading.research.study import StudySpec, run_study, write_report
+
+    spec = StudySpec.from_yaml(args.spec)
+    jobs = args.jobs if args.jobs > 0 else (os.cpu_count() or 1)
+
+    def progress(name: str) -> None:
+        if not args.quiet:
+            print(f"  {name}", file=sys.stderr, flush=True)
+
+    study = run_study(spec, jobs=jobs, progress=progress)
+    report = write_report(study, args.out or args.spec.parent)
+    print(f"\n{spec.title}: out of sample, after costs\n\n{study.table()}\n\nWrote {report}")
+    return EXIT_OK
 
 
 def _health_parser() -> argparse.ArgumentParser:
@@ -607,6 +643,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_health(args)
         if command == "compare":
             return _cmd_compare(args)
+        if command == "study":
+            return _cmd_study(args)
         return _cmd_research(args, command)
     except ConfigError as exc:
         parser.print_usage(sys.stderr)

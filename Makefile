@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 PY ?= python
 
-.PHONY: help install lint format typecheck test cov check demo clean
+.PHONY: help install lint format typecheck test cov check demo research clean
 
 help:  ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -31,6 +31,9 @@ check: lint typecheck cov  ## Everything CI runs
 
 demo:  ## Regenerate the README chart
 	trading --config config/demo.yaml --save-chart docs/images/backtest.png
+
+research:  ## Rebuild docs/research (downloads its data once into data/cache)
+	trading study docs/research/study.yaml
 
 clean:  ## Remove caches and build artifacts
 	rm -rf build dist *.egg-info src/*.egg-info .pytest_cache .mypy_cache .ruff_cache .hypothesis .coverage htmlcov
