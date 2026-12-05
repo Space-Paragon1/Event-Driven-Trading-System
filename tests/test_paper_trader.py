@@ -17,9 +17,11 @@ from typing import Any
 import pytest
 
 from tests.fake_broker import DAY0, FakeBroker, FakeClock, daily_bars
+from tests.webhook_server import FakeWebhook
 from trading.config import BacktestConfig
 from trading.errors import BrokerError, ConfigError, TradingError
 from trading.events.types import Direction, MarketDataEvent
+from trading.live.alerts import Alerter
 from trading.live.alpaca import BrokerOrder, BrokerPosition
 from trading.live.trader import PaperResult, PaperTrader
 from trading.logger.structured import JsonFormatter
@@ -696,6 +698,91 @@ def test_every_log_line_of_a_session_carries_its_run_id(caplog: pytest.LogCaptur
     assert any(line.get("event") == "heartbeat" for line in lines)
 
 
+# --------------------------------------------------------------------------- alerts
+
+
+def _alerts(**kwargs: Any) -> tuple[Alerter, FakeWebhook]:
+    hook = FakeWebhook()
+    return Alerter("https://hooks.example.com/secret", transport=hook, **kwargs), hook
+
+
+def _sent(hook: FakeWebhook) -> list[tuple[str, str]]:
+    """(kind, text) of each alert, labels dropped."""
+    return [(p["kind"], p["text"].split("] ", 1)[1]) for *_, p in hook.requests]
+
+
+def test_a_session_alerts_its_start_its_fills_and_its_end() -> None:
+    broker, clock = _world()
+    broker.fill_price = 106.0
+    alerts, hook = _alerts()
+    _trader(broker, clock, alerts=alerts, max_iterations=2).run()
+    assert hook.texts[:2] == [
+        "[paper t1] Session started: always_long on AAPL, 1Day bars",
+        "[paper t1] Fill: BUY 100 AAPL @ 106.00 (order O000001)",
+    ]
+    kind, ended = _sent(hook)[2]
+    assert kind == "session"
+    assert ended.startswith("Session ended: stopped (max iterations), market open; ")
+    *_, payload = hook.requests[2]
+    assert (payload["run_id"], payload["data"]["positions"]) == ("t1", {"AAPL": 100})
+    alerts.send("error", "after the session")
+    assert len(hook.requests) == 3  # the trader closed the alerter
+
+
+def test_a_halt_is_alerted_as_an_error(tmp_path: Path) -> None:
+    kill = tmp_path / "KILL"
+    broker, clock = _world()
+
+    def sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        kill.write_text("bad fills")
+
+    alerts, hook = _alerts(kinds=["error", "session"])
+    config = _config(**{"paper.kill_switch": str(kill)})
+    _trader(broker, clock, config, sleep=sleep, alerts=alerts, max_iterations=None).run()
+    sent = _sent(hook)
+    assert sent[1] == ("error", f"Halting: kill switch {kill} is engaged (bad fills)")
+    assert sent[2][1].startswith("Session ended: halted (kill switch)")
+    *_, halt = hook.requests[1]
+    assert {k: halt["data"][k] for k in ("logger", "level", "event", "limit")} == {
+        "logger": "trading.live.trader",
+        "level": "ERROR",
+        "event": "halt",
+        "limit": "kill switch",
+    }
+
+
+def test_a_session_that_fails_alerts_the_error_instead_of_its_end() -> None:
+    broker, clock = _world()
+    broker.bar_errors = {i: BrokerError("down") for i in range(1, 20)}
+    alerts, hook = _alerts()
+    with pytest.raises(BrokerError):
+        _trader(broker, clock, alerts=alerts, max_iterations=None).run()
+    assert [kind for kind, _ in _sent(hook)] == ["session", "error"]
+    assert _sent(hook)[1][1] == "Paper session t1 failed: down"
+    *_, failed = hook.requests[1]
+    assert (failed["data"]["event"], failed["data"]["error"]) == ("session_failed", "down")
+
+
+def test_a_trader_that_refuses_to_start_alerts_why(tmp_path: Path) -> None:
+    kill = tmp_path / "KILL"
+    kill.touch()
+    broker, clock = _world()
+    alerts, hook = _alerts()
+    with pytest.raises(TradingError):
+        _trader(broker, clock, _config(**{"paper.kill_switch": str(kill)}), alerts=alerts).run()
+    refused = f"Paper session t1 failed: kill switch {kill} is engaged; remove the file to trade"
+    assert _sent(hook) == [("error", refused)]
+
+
+def test_a_dry_run_labels_its_alerts() -> None:
+    broker, clock = _world()
+    alerts, hook = _alerts(kinds=["fill"])
+    _trader(broker, clock, dry_run=True, alerts=alerts, max_iterations=2).run()
+    (text,) = hook.texts
+    assert text.startswith("[dry run t1] Fill: BUY 100 AAPL @ ")
+
+
 # --------------------------------------------------------------------------- market calendar
 
 
@@ -835,6 +922,18 @@ def test_a_resumed_session_holds_the_position_without_trading_it_again(tmp_path:
     assert json.loads(config_json)["portfolio"]["starting_cash"] == 100_000  # cash + cost
     carried = "SELECT order_id, quantity, fill_price FROM fills WHERE run_id = 't2'"
     assert _db_rows(db, carried) == [("carried", 100, 100.0)]
+
+
+def test_a_resumed_session_alerts_no_fills_for_the_positions_it_carries(tmp_path: Path) -> None:
+    broker, clock = _world()
+    broker.fill_on_submit = 100.0
+    config = _stored(tmp_path, **EXITS)
+    _trader(broker, clock, config, max_iterations=2).run()
+    alerts, hook = _alerts()
+    _resume(broker, clock, config, alerts=alerts)
+    assert [kind for kind, _ in _sent(hook)] == ["session", "session"]  # no fills
+    started = "[paper t2] Session started: always_long on AAPL, 1Day bars, resuming t1"
+    assert hook.texts[0] == started
 
 
 def test_sessions_can_be_resumed_one_after_another(tmp_path: Path) -> None:

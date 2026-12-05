@@ -42,7 +42,7 @@ SECRET_ENV = "APCA_API_SECRET_KEY"
 
 # Statuses after which an order never changes again.
 TERMINAL_STATUSES = frozenset({"filled", "canceled", "expired", "rejected", "replaced"})
-_RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})  # worth another attempt
 ORDERS_PAGE = 500  # the most orders Alpaca returns per request
 
 # (method, url, headers, body) -> (status, body). Raises OSError if no response arrives.
@@ -50,12 +50,17 @@ Transport = Callable[[str, str, Mapping[str, str], bytes | None], tuple[int, byt
 
 
 def urllib_transport(
-    method: str, url: str, headers: Mapping[str, str], body: bytes | None
+    method: str,
+    url: str,
+    headers: Mapping[str, str],
+    body: bytes | None,
+    *,
+    timeout: float = 30.0,
 ) -> tuple[int, bytes]:
     """Default transport: one HTTPS request with :mod:`urllib`."""
     request = urllib.request.Request(url, data=body, method=method, headers=dict(headers))
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             return int(response.status), response.read()
     except urllib.error.HTTPError as exc:
         try:
@@ -434,7 +439,7 @@ class AlpacaClient:
                 if status < 300:
                     return json.loads(raw) if raw.strip() else None
                 error = BrokerError(f"{method} {path}: HTTP {status}: {_message(raw)}", status)
-                if status not in _RETRY_STATUSES:
+                if status not in RETRY_STATUSES:
                     raise error
             if attempt < self.retries:
                 delay = self.backoff * 2**attempt

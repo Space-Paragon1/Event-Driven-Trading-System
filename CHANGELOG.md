@@ -48,6 +48,13 @@ All notable changes to this project are documented here. The format follows
   `paper.heartbeat_file` set it also rewrites that file with the status as JSON, so a
   health check can tell a working trader from a stuck one. A last beat records how the
   session ended (`stopped`, `halted` or `failed`).
+- **Alerts through a webhook.** With `TRADING_ALERT_WEBHOOK` set, the paper trader posts
+  each fill, each error (anything it logs at ERROR, such as a halt, and the error that ends
+  a session or stops it from starting) and the start and end of each session as JSON, with
+  a `text` field for Slack-style webhooks. `paper.alert_on` chooses which. A background
+  thread sends them, with retries, so a slow webhook never holds up trading. The URL is
+  read from the environment only: it is a secret, and the config is stored with each run.
+  A session that fails now also logs its error, so it reaches JSON logs and alerts.
 - `TargetEvent`: the order manager publishes each change of a symbol's target position,
   and the run store records it in a new `targets` table.
 - `runs.resumed_from` links a resumed session to the one it continued. The SQLite schema is

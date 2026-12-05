@@ -130,7 +130,7 @@ each release phase brings the README and changelog up to date with everything be
 - [x] Graceful shutdown on SIGTERM
 - [x] Safety limits: maximum daily loss, maximum orders per day, kill switch
 - [x] Structured JSON logs and a heartbeat
-- [ ] Alerts on errors and fills through a webhook
+- [x] Alerts on errors and fills through a webhook
 - [ ] Dockerfile and Compose file, with secrets from the environment
 - [ ] Deployment guide for a small cloud VM
 - [ ] Daily report comparing paper fills with a backtest over the same bars

@@ -359,6 +359,7 @@ def _cmd_research(args: argparse.Namespace, command: str) -> int:
 
 
 def _cmd_paper(args: argparse.Namespace) -> int:
+    from trading.live.alerts import Alerter
     from trading.live.alpaca import AlpacaClient
     from trading.live.trader import PaperTrader
 
@@ -372,7 +373,11 @@ def _cmd_paper(args: argparse.Namespace) -> int:
         }
     )
     broker = AlpacaClient.from_env(data_feed=config.paper.feed)
-    result = PaperTrader(config, broker, dry_run=args.dry_run, max_iterations=args.iterations).run()
+    alerts = Alerter.from_env(config.paper.alert_on)
+    trader = PaperTrader(
+        config, broker, dry_run=args.dry_run, max_iterations=args.iterations, alerts=alerts
+    )
+    result = trader.run()
     print(json.dumps(result.to_dict(), indent=2) if args.json else result)
     return EXIT_FAILURE if result.halted else EXIT_OK
 

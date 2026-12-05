@@ -14,8 +14,16 @@ from typing import Any
 import pytest
 
 from tests.fake_broker import FakeBroker, daily_bars
+from tests.webhook_server import serve_webhook
 from trading import __version__
 from trading.cli import EXIT_FAILURE, EXIT_OK, EXIT_USAGE, main
+
+
+@pytest.fixture(autouse=True)
+def _clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Settings from the developer's environment never reach these tests."""
+    monkeypatch.delenv("TRADING_ALERT_WEBHOOK", raising=False)
+    monkeypatch.delenv("TRADING_LOG_FORMAT", raising=False)
 
 
 def test_default_run_prints_report(capsys: pytest.CaptureFixture[str]) -> None:
@@ -363,6 +371,30 @@ def test_paper_logs_can_be_json(
     (beat,) = [line for line in lines if line.get("event") == "heartbeat"]
     assert (beat["state"], beat["run_id"]) == ("stopped", json.loads(out)["run_id"])
     assert {"time", "level", "logger", "message"} <= beat.keys()
+
+
+def test_paper_sends_alerts_to_the_webhook_in_the_environment(
+    paper_broker: FakeBroker, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = ["paper", "--symbol", "SPY", "--dry-run", "--warmup", "3", "--iterations", "1"]
+    with serve_webhook() as server:
+        monkeypatch.setenv("TRADING_ALERT_WEBHOOK", server.url)
+        assert main([*args, "--no-db", "--json", "-q"]) == EXIT_OK
+    run_id = json.loads(capsys.readouterr().out)["run_id"]
+    texts = [post["text"] for post in server.posts]
+    assert [text.split("] ")[0] for text in texts] == [f"[dry run {run_id}"] * 2
+    assert "Session started: " in texts[0]
+    assert "Session ended: stopped (max iterations)" in texts[1]
+
+
+def test_paper_refuses_a_webhook_that_is_not_a_url(
+    paper_broker: FakeBroker, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("TRADING_ALERT_WEBHOOK", "hooks.example.com/secret-token")
+    assert main(["paper", "--symbol", "SPY", "--dry-run"]) == EXIT_USAGE
+    err = capsys.readouterr().err
+    assert "TRADING_ALERT_WEBHOOK must be an http:// or https:// URL" in err
+    assert "secret-token" not in err
 
 
 def test_paper_dry_run_prints_a_summary(

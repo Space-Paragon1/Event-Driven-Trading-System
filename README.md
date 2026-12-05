@@ -575,6 +575,34 @@ plus `poll_seconds`, or once `state` is no longer `running`:
 find data/heartbeat.json -mmin -12 | grep -q . && grep -q '"state": "running"' data/heartbeat.json
 ```
 
+### Alerts
+
+Set `TRADING_ALERT_WEBHOOK` to a webhook URL and the paper trader posts alerts to it:
+
+- `fill`: every fill, such as `[paper 3f9c1e2a7b4d] Fill: BUY 100 SPY @ 527.37 (order O000001)`.
+- `error`: whatever it logs at ERROR, such as a halt, and the error that ended a session or
+  stopped it from starting.
+- `session`: when a session starts trading, and when it ends, with its final status.
+
+`paper.alert_on` picks which to send (default: all three):
+
+```yaml
+paper:
+  alert_on: [error, session]   # no fill alerts
+```
+
+The URL is read from the environment only, never from the config file: it holds a secret,
+and the config is stored with every run. Each alert is a JSON POST. Its `text` field is
+what Slack-style incoming webhooks display (Discord offers one too: the webhook URL with
+`/slack` appended). `kind`, `run_id`, `time` and `data` (the fill's or the log line's
+fields) are there for anything else.
+
+Alerts go out from a background thread, so a slow or broken webhook never holds up
+trading. A request that times out or gets a 429 or 5xx answer is tried twice more, and an
+alert that still fails is logged as a warning and dropped. When a session ends, the trader
+waits up to 10 seconds for queued alerts to go out. A dry run sends alerts too, labelled
+`[dry run ...]`, so `trading paper --dry-run --iterations 1` tests the webhook.
+
 ## Configuration
 
 Settings come from built-in defaults, then an optional YAML file (`--config`), then CLI
@@ -682,7 +710,7 @@ src/trading/
 ├── portfolio/                 # position accounting, PortfolioTracker
 ├── metrics/                   # pure stats, round-trip trades, report
 ├── research/                  # parameter grids, sweeps, walk-forward
-├── live/                      # Alpaca client, broker execution, paper trader, heartbeat
+├── live/                      # Alpaca client, broker execution, paper trader, alerts
 ├── persistence/               # SQLite schema, run and sweep storage
 ├── visualization/chart.py
 ├── logger/                    # event log lines, JSON log format

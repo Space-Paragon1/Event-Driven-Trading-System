@@ -27,6 +27,7 @@ DATA_SOURCES = ("synthetic", "csv", "yfinance")
 ORDER_TYPES = ("market", "limit")
 TIMES_IN_FORCE = ("day", "gtc")
 DATA_FEEDS = ("iex", "sip")  # Alpaca market data: iex is free, sip needs a subscription
+ALERT_KINDS = ("fill", "error", "session")  # what a paper trader can send to a webhook
 
 # Alpaca bar sizes for paper trading.
 TIMEFRAMES: dict[str, timedelta] = {
@@ -350,6 +351,7 @@ class PaperConfig:
     kill_switch: str | None = None  # a file whose existence halts trading
     heartbeat_seconds: float | None = 300.0  # how often to report that the trader is alive
     heartbeat_file: str | None = None  # rewritten with the trader's status at each heartbeat
+    alert_on: tuple[str, ...] = ALERT_KINDS  # alerts sent to $TRADING_ALERT_WEBHOOK, if set
 
     def __post_init__(self) -> None:
         _check(
@@ -389,6 +391,12 @@ class PaperConfig:
             self.heartbeat_file is None or self.heartbeat_seconds is not None,
             "paper.heartbeat_file",
             "needs paper.heartbeat_seconds",
+        )
+        unknown = [kind for kind in self.alert_on if kind not in ALERT_KINDS]
+        _check(
+            not unknown,
+            "paper.alert_on",
+            f"unknown alert {', '.join(map(repr, unknown))}; choose from {', '.join(ALERT_KINDS)}",
         )
 
     @property

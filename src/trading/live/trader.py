@@ -26,6 +26,7 @@ from trading.bus.event_bus import Component, EventBus
 from trading.config import TIMEFRAME_PERIODS_PER_YEAR, BacktestConfig
 from trading.errors import BrokerError, ConfigError, TradingError
 from trading.events.types import CARRIED, Direction, EndOfBarEvent, FillEvent, MarketDataEvent
+from trading.live.alerts import Alerter
 from trading.live.alpaca import Account
 from trading.live.execution import Broker, BrokerExecution
 from trading.live.heartbeat import Heartbeat, TraderStatus
@@ -182,6 +183,11 @@ class PaperTrader:
     and rewrites ``paper.heartbeat_file`` with it, if set. A last beat
     reports how the session ended. See :class:`Heartbeat`.
 
+    **Alerts.** Given an :class:`Alerter`, the trader sends the kinds it
+    was built for: ``fill`` for every fill, ``error`` for every ERROR it
+    logs (a halt, or the error that ended the session), and ``session``
+    when the session starts trading and when it ends.
+
     With ``dry_run`` the bars are live but fills come from the execution
     simulator, and nothing is sent to the broker.
 
@@ -207,6 +213,7 @@ class PaperTrader:
         sleep:          Sleep function (injectable for tests).
         strategy:       Optional strategy instance instead of ``config.strategy``.
         run_id:         Session identifier (random by default).
+        alerts:         Where to send alerts (see :class:`Alerter`), if anywhere.
     """
 
     def __init__(
@@ -225,6 +232,7 @@ class PaperTrader:
         sleep: Callable[[float], None] = time.sleep,
         strategy: AnyStrategy | None = None,
         run_id: str | None = None,
+        alerts: Alerter | None = None,
     ) -> None:
         if max_iterations is not None and max_iterations < 1:
             raise ConfigError(f"max_iterations must be >= 1, got {max_iterations}")
@@ -265,6 +273,7 @@ class PaperTrader:
         self._sleep = sleep
         self._strategy = strategy
         self.run_id = run_id or uuid.uuid4().hex[:12]
+        self.alerts = alerts
         self._last: datetime | None = None
         self._calendar = MarketCalendar([])
         self._calendar_from: date | None = None
@@ -294,8 +303,17 @@ class PaperTrader:
         self._halted = False
         self._sleeping = False
         self._iteration = self._traded = self._failures = 0
-        with log_context(run_id=self.run_id), self._stop_signals():
-            return self._run()
+        with log_context(run_id=self.run_id), self._stop_signals(), self._alerting():
+            try:
+                return self._run()
+            except Exception as exc:
+                log.error(
+                    "Paper session %s failed: %s",
+                    self.run_id,
+                    exc,
+                    extra={"event": "session_failed", "error": str(exc)},
+                )
+                raise
 
     def _run(self) -> PaperResult:
         cfg = self.config
@@ -360,6 +378,8 @@ class PaperTrader:
         bus = EventBus()
         for component in components:
             component.register(bus)
+        if self.alerts is not None:
+            self.alerts.register(bus)
         writer: SQLiteWriter | None = None
         if cfg.persistence.enabled:
             writer = SQLiteWriter(cfg.persistence.db_path, self.run_id, clock=self._clock)
@@ -374,6 +394,8 @@ class PaperTrader:
 
         ok = False
         try:
+            started = f"Session started: {strategy.name} on {self._names}, {self.timeframe} bars"
+            self._alert("session", started + (f", resuming {previous.run_id}" if previous else ""))
             if resumed is not None:
                 _take_over(bus, resumed, components, at=carried.last_bar or self._clock())
             if self._stopped_by is None:  # no new orders if told to stop during the warm-up
@@ -396,6 +418,9 @@ class PaperTrader:
                 writer.close()
             self._beat("halted" if self._halted else "stopped" if ok else "failed")
 
+        # A failure raised above, and run() alerts it as an error.
+        status = self._status("halted" if self._halted else "stopped")
+        self._alert("session", f"Session ended: {status}", status.to_dict())
         return PaperResult(
             run_id=self.run_id,
             strategy=strategy.name,
@@ -632,6 +657,26 @@ class PaperTrader:
             pass
         finally:
             self._sleeping = False
+
+    # ------------------------------------------------------------------ alerts
+
+    @contextmanager
+    def _alerting(self) -> Iterator[None]:
+        """Send alerts for the duration, if there is somewhere to send them."""
+        alerts = self.alerts
+        if alerts is None:
+            yield
+            return
+        alerts.start(self.run_id, f"{'dry run' if self.dry_run else 'paper'} {self.run_id}")
+        try:
+            with alerts.errors_alerted():
+                yield
+        finally:
+            alerts.close()
+
+    def _alert(self, kind: str, text: str, data: Mapping[str, Any] | None = None) -> None:
+        if self.alerts is not None:
+            self.alerts.send(kind, text, data)
 
     # ------------------------------------------------------------------ heartbeat
 

@@ -53,16 +53,21 @@ class JsonFormatter(logging.Formatter):
             "message": record.getMessage(),
         }
         payload.update(_context.get({}))
-        payload.update(
-            (key, value)
-            for key, value in record.__dict__.items()
-            if key not in _RECORD_FIELDS and not key.startswith("_")
-        )
+        payload.update(extra_fields(record))
         if record.exc_info:
             payload["exception"] = self.formatException(record.exc_info)
         if record.stack_info:
             payload["stack"] = self.formatStack(record.stack_info)
         return json.dumps(payload, default=jsonable)
+
+
+def extra_fields(record: logging.LogRecord) -> dict[str, Any]:
+    """The fields passed to the logging call as ``extra``."""
+    return {
+        key: value
+        for key, value in record.__dict__.items()
+        if key not in _RECORD_FIELDS and not key.startswith("_")
+    }
 
 
 def jsonable(value: Any) -> Any:

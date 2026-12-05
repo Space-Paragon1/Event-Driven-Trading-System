@@ -79,6 +79,7 @@ def test_unknown_strategy_is_rejected_not_silently_random() -> None:
         ({"paper": {"heartbeat_seconds": 0}}, "paper.heartbeat_seconds"),
         ({"paper": {"heartbeat_file": ""}}, "paper.heartbeat_file"),
         ({"paper": {"heartbeat_seconds": None, "heartbeat_file": "hb"}}, "paper.heartbeat_file"),
+        ({"paper": {"alert_on": ["fill", "trade"]}}, "paper.alert_on"),
     ],
 )
 def test_invalid_values_report_their_location(data: dict[str, object], where: str) -> None:
