@@ -1,0 +1,32 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce it
+      description: The command or code, and the config if it matters. Smallest is best.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: The error or the wrong output. Remove any API keys or webhook URLs first.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `trading --version`, and your Python version and OS.
+    validations:
+      required: true

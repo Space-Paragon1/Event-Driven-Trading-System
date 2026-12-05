@@ -17,6 +17,9 @@ All notable changes to this project are documented here. The format follows
   out-of-sample report chains each test window's benchmark, as it chains their equity.
   `PerformanceMetrics.benchmark_curve()` returns the benchmark's value at each bar, as
   does `BacktestResult.benchmark_curve`.
+- **Contributor guides:** `CONTRIBUTING.md` (setup, the change checklist, adding a
+  strategy), `SECURITY.md` (private vulnerability reports and what is in scope), a code of
+  conduct, issue forms for bugs and feature requests, and a pull request template.
 - **Dependabot** opens a weekly pull request for each of the Python dependencies, the
   GitHub Actions and the Docker base image, with updates grouped.
 - **`trading study SPEC`** runs a research study described in YAML (a base config, the

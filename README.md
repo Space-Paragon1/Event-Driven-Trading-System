@@ -951,6 +951,12 @@ These are deliberate scope limits, not oversights:
 
 The [roadmap](ROADMAP.md) tracks what comes next.
 
+## Contributing
+
+Issues and pull requests are welcome; [`CONTRIBUTING.md`](CONTRIBUTING.md) explains the
+setup and what a change needs. Report security problems privately, as
+[`SECURITY.md`](SECURITY.md) describes.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
