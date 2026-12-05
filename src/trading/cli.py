@@ -10,6 +10,7 @@ Commands::
     trading paper ...            paper trading on live Alpaca bars
     trading runs                 list stored runs and sweeps
     trading health ...           check a paper trader's heartbeat
+    trading compare ...          compare a paper session with a backtest
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import logging
 import os
 import sys
 from collections.abc import Callable, Sequence
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +40,7 @@ EXIT_INTERRUPTED = 130
 
 PROG = "trading"
 LOG_FORMAT_ENV = "TRADING_LOG_FORMAT"  # the default for --log-format
-COMMANDS = ("run", "sweep", "walk-forward", "paper", "runs", "health")
+COMMANDS = ("run", "sweep", "walk-forward", "paper", "runs", "health", "compare")
 
 _EPILOG = f"""\
 commands:
@@ -48,6 +50,7 @@ commands:
   {PROG} paper ...        paper-trade on live Alpaca bars
   {PROG} runs             list stored runs and sweeps
   {PROG} health ...       check a paper trader's heartbeat (for health checks)
+  {PROG} compare ...      compare a paper session with a backtest over its bars
   ({PROG} COMMAND --help for details)
 
 examples:
@@ -76,6 +79,8 @@ def build_parser(command: str = "run") -> argparse.ArgumentParser:
         return _paper_parser()
     if command == "health":
         return _health_parser()
+    if command == "compare":
+        return _compare_parser()
 
     descriptions = {
         "run": "Run an event-driven backtest. Options override values from --config.",
@@ -209,6 +214,41 @@ def _health_parser() -> argparse.ArgumentParser:
                         "plus a loop)")  # fmt: skip
     _add_verbosity(p)
     return p
+
+
+def _compare_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog=f"{PROG} compare",
+        description=(
+            "Compare a paper session with a backtest of its config over the bars it saw: "
+            "fill prices, fills on one side only, commissions and equity, day by day."
+        ),
+        epilog=(
+            "The report covers one day (the last, or --day) and the session to date. "
+            "Positive bps mean the paper price was worse than the backtest's."
+        ),
+    )
+    p.add_argument("--config", type=Path, metavar="PATH",
+                   help="the trader's config: its run store, and the alerts it sends")  # fmt: skip
+    p.add_argument("--db", dest="db_path", metavar="PATH",
+                   help="run store (default: persistence.db_path)")  # fmt: skip
+    p.add_argument("--run", metavar="RUN_ID",
+                   help="a run of the session: it and the runs it resumed "
+                        "(default: the latest paper session)")  # fmt: skip
+    p.add_argument("--day", type=_day, metavar="YYYY-MM-DD",
+                   help="the day to report (default: the last)")  # fmt: skip
+    p.add_argument("--json", action="store_true", help="print the comparison as JSON")
+    p.add_argument("--alert", action="store_true",
+                   help="also post the day's report to $TRADING_ALERT_WEBHOOK")  # fmt: skip
+    _add_verbosity(p)
+    return p
+
+
+def _day(text: str) -> date:
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a date (YYYY-MM-DD): {text!r}") from None
 
 
 def _add_data(p: argparse.ArgumentParser) -> None:
@@ -422,6 +462,36 @@ def _cmd_health(args: argparse.Namespace) -> int:
     return EXIT_OK if health.healthy else EXIT_FAILURE
 
 
+def _cmd_compare(args: argparse.Namespace) -> int:
+    from trading.live.alerts import WEBHOOK_ENV, Alerter
+    from trading.live.compare import compare_session, load_session
+
+    config = BacktestConfig.from_yaml(args.config) if args.config else BacktestConfig()
+    alerts = None
+    if args.alert:  # before the work, so a missing webhook fails fast
+        alerts = Alerter.from_env(config.paper.alert_on)
+        if alerts is None:
+            raise ConfigError(f"--alert needs ${WEBHOOK_ENV}, the webhook to post to")
+        if "report" not in alerts.kinds:
+            raise ConfigError("--alert: paper.alert_on leaves out report")
+    comparison = compare_session(load_session(args.db_path or config.persistence.db_path, args.run))
+    day = comparison.day(args.day).day
+    print(json.dumps(comparison.to_dict(day), indent=2) if args.json else comparison.text(day))
+    if alerts is not None:
+        session = comparison.session
+        name = "dry run" if session.kind == "dry-run" else "paper"  # as the trader's alerts
+        alerts.start(session.run_id, f"{name} {session.run_id}")
+        try:
+            alerts.send(
+                "report",
+                f"Daily report\n{comparison.text(day, table=False)}",
+                comparison.to_dict(day)["summary"],
+            )
+        finally:
+            alerts.close()
+    return EXIT_OK
+
+
 def _cmd_runs(args: argparse.Namespace) -> int:
     from trading.persistence.sweeps import list_runs
 
@@ -521,6 +591,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_paper(args)
         if command == "health":
             return _cmd_health(args)
+        if command == "compare":
+            return _cmd_compare(args)
         return _cmd_research(args, command)
     except ConfigError as exc:
         parser.print_usage(sys.stderr)

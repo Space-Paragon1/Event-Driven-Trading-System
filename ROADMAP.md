@@ -133,7 +133,7 @@ each release phase brings the README and changelog up to date with everything be
 - [x] Alerts on errors and fills through a webhook
 - [x] Dockerfile and Compose file, with secrets from the environment
 - [x] Deployment guide for a small cloud VM
-- [ ] Daily report comparing paper fills with a backtest over the same bars
+- [x] Daily report comparing paper fills with a backtest over the same bars
 - [ ] Four weeks of unattended paper trading, with results recorded in `docs/`
 
 ## Phase 7: Simulation realism (0.5.0)

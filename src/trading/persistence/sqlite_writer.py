@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from types import TracebackType
 from typing import Any
@@ -115,6 +115,13 @@ class SQLiteWriter:
             ),
         )
 
+    def record_warmup(self, bars: Iterable[MarketDataEvent]) -> None:
+        """Store the bars a paper session warmed up on, so it can be replayed exactly."""
+        self._conn.executemany(
+            "INSERT INTO warmup_bars VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [(self.run_id, *_bar_row(b)) for b in bars],
+        )
+
     def finish_run(self, report: dict[str, Any]) -> None:
         self._conn.execute(
             "UPDATE runs SET finished_at = ?, report_json = ? WHERE run_id = ?",
@@ -143,16 +150,7 @@ class SQLiteWriter:
         self._conn.execute(f"INSERT INTO {table} VALUES ({placeholders})", (self.run_id, *values))
 
     def _on_market_data(self, e: MarketDataEvent) -> None:
-        self._insert(
-            "market_data",
-            e.symbol,
-            e.timestamp.isoformat(),
-            e.open,
-            e.high,
-            e.low,
-            e.close,
-            e.volume,
-        )
+        self._insert("market_data", *_bar_row(e))
 
     def _on_signal(self, e: SignalEvent) -> None:
         self._insert("signals", e.symbol, e.timestamp.isoformat(), e.direction.name, e.strength)
@@ -240,3 +238,7 @@ class SQLiteWriter:
 
     def _on_target(self, e: TargetEvent) -> None:
         self._insert("targets", e.symbol, e.timestamp.isoformat(), e.target)
+
+
+def _bar_row(e: MarketDataEvent) -> tuple[object, ...]:
+    return (e.symbol, e.timestamp.isoformat(), e.open, e.high, e.low, e.close, e.volume)

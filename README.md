@@ -41,7 +41,8 @@ property enforced by tests.
 - **Research tools.** Parallel parameter sweeps, and walk-forward validation that reports
   out-of-sample results.
 - **Paper trading.** Any strategy runs on live Alpaca bars against a paper account, or on
-  simulated fills with `--dry-run`.
+  simulated fills with `--dry-run`, and a daily report compares it with a backtest over
+  the same bars.
 - **Run store.** Every event of every backtest and paper session goes to SQLite, alongside
   sweep and walk-forward results.
 - **Engineering.** Strict mypy, ruff, 500+ tests at 98% branch coverage, CI on Linux, macOS
@@ -583,8 +584,10 @@ Set `TRADING_ALERT_WEBHOOK` to a webhook URL and the paper trader posts alerts t
 - `error`: whatever it logs at ERROR, such as a halt, and the error that ended a session or
   stopped it from starting.
 - `session`: when a session starts trading, and when it ends, with its final status.
+- `report`: the daily comparison with a backtest, from `trading compare --alert` (see
+  [Paper against backtest](#paper-against-backtest)).
 
-`paper.alert_on` picks which to send (default: all three):
+`paper.alert_on` picks which to send (default: all four):
 
 ```yaml
 paper:
@@ -602,6 +605,51 @@ trading. A request that times out or gets a 429 or 5xx answer is tried twice mor
 alert that still fails is logged as a warning and dropped. When a session ends, the trader
 waits up to 10 seconds for queued alerts to go out. A dry run sends alerts too, labelled
 `[dry run ...]`, so `trading paper --dry-run --iterations 1` tests the webhook.
+
+### Paper against backtest
+
+`trading compare` replays a paper session's bars through a backtest of the same config and
+compares the two, day by day. The backtest warms up on the same bars and starts in the same
+position, so where the two differ, the difference comes from trading on a real account:
+
+- **prices**: Alpaca's fills against the simulator's (the next bar's open, plus
+  `execution.slippage_bps`), in basis points, where positive means paper did worse;
+- **fills on one side only, or for another quantity**: orders that filled late, partly or
+  never, and stops that triggered on one side only;
+- **commissions**, which the simulator charges and Alpaca does not;
+- **downtime**: bars missed while the trader was down are traded when it is back.
+
+```bash
+trading compare --config my.yaml                 # the latest paper session, its last day
+trading compare --config my.yaml --day 2026-03-02 --json
+trading compare --config my.yaml --alert         # also post the day's report to the webhook
+```
+
+```
+$ trading compare --config my.yaml --day 2026-03-09
+Paper session 3f9c1e2a7b4d: ma_crossover on SPY, 1Day bars
+Backtest: the same config over the same 21 bar(s), after 40 warm-up bar(s)
+
+2026-03-09
+  equity      paper 100,207.11   backtest 100,253.55   gap -0.05%
+  fill        SPY BUY     paper 100 @ 595.89       backtest 100 @ 595.42       +8.0 bps
+
+Session to date: 2026-03-01 to 2026-03-21, 21 day(s)
+  return      paper +1.99%   backtest +2.04%
+  fills       1 matched, 0 only on paper, 0 only in the backtest, 0 with another quantity
+  prices      +8.0 bps against the backtest (positive is worse); worst +8.0 bps, SPY BUY on 2026-03-09
+  commission  paper 0.00   backtest 1.00
+  tracking    0.19% a year (daily returns, paper - backtest)
+```
+
+A table of every day's equity follows. A resumed session is compared as a whole. `--run`
+picks an earlier session by its last run, and `--db` reads another run store. A dry run fills on the
+simulator, so it matches its backtest exactly. Sessions stored before 0.4.0 did not keep
+their warm-up bars, and their backtest starts cold.
+
+With daily bars, a day is complete once the trader has traded its bar, a minute before
+the next open. Fills that came after the last complete bar are listed as pending until its
+day is in.
 
 ### Running in Docker
 
@@ -699,7 +747,8 @@ Each run writes to SQLite (`--db PATH`, `--no-db` to disable). The `runs` table 
 config and final report as JSON, and its `kind` column says whether the run was a
 `backtest`, a `paper` session or a `dry-run`; a resumed paper session names the one it
 continued in `resumed_from`. Every other event table is keyed by `run_id`, including
-`targets`, which records the order manager's target position for each symbol. A backtest
+`targets`, which records the order manager's target position for each symbol, and
+`warmup_bars`, the bars a paper session warmed up on. A backtest
 is a single transaction, so a crash leaves nothing behind; a paper session commits as it
 goes. Sweeps and walk-forward runs go to the `sweeps` and `sweep_results` tables.
 

@@ -58,7 +58,7 @@ class Alerter:
 
     Args:
         url:       The webhook, ``http://`` or ``https://``.
-        kinds:     Which alerts to send: ``fill``, ``error`` and ``session``.
+        kinds:     Which alerts to send: ``fill``, ``error``, ``session`` and ``report``.
         transport: HTTP function (default: :mod:`urllib`, ``TIMEOUT`` seconds).
         attempts:  Tries per alert.
         backoff:   Seconds before the second try; doubles after that.

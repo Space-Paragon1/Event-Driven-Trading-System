@@ -65,6 +65,16 @@ All notable changes to this project are documented here. The format follows
 - `trading health`: reads a paper trader's heartbeat file and exits 0 if the trader is
   running and on time, or 1 if it stopped, halted, failed or went quiet. The Compose
   health check uses it.
+- **`trading compare`**: a daily report on how a paper session differs from a backtest of
+  its config over the same bars. The backtest warms up on the session's own warm-up bars
+  and starts in its position. The report compares fill prices (in basis points, worse is
+  positive, averaged by value) and quantities, lists fills on one side only and paper fills
+  still waiting for their bar, and shows each day's equity, returns, commissions and the
+  annualised tracking error. A resumed session is compared as a whole. `--json` prints it
+  all, and `--alert` posts the day's report to the webhook as a new `report` alert kind
+  (added to `paper.alert_on`'s default). Paper sessions now store their warm-up bars in a
+  new `warmup_bars` table, so they can be replayed exactly. The schema version is
+  unchanged, since the change only adds a table, which older versions ignore.
 - A deployment guide, [`docs/deployment.md`](docs/deployment.md), from a fresh cloud VM to
   an unattended paper trader. It covers preparing and securing the VM, secrets, a dry run,
   daily operation, monitoring with a dead man's switch, nightly backups of the run store,

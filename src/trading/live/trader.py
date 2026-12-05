@@ -335,8 +335,10 @@ class PaperTrader:
         carried = WarmupSignals()
         carried.register(warm)
         warmed = 0
+        warmup: list[MarketDataEvent] = []  # stored, so the session can be replayed
         for timestamp, bars in self._warmup_slices():
             _publish_slice(warm, timestamp, bars)
+            warmup.extend(bars)
             warmed += 1
         log.info("Warmed up on %d bar(s); trading from the next completed bar", warmed)
 
@@ -395,6 +397,7 @@ class PaperTrader:
                 kind="dry-run" if self.dry_run else "paper",
                 resumed_from=previous.run_id if previous else None,
             )
+            writer.record_warmup(warmup)
             writer.register(bus)
 
         ok = False

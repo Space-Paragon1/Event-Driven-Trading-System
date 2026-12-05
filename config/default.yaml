@@ -99,4 +99,4 @@ paper:                         # trading paper (backtests ignore this section)
   kill_switch: null            # a file path: while that file exists, the trader halts
   heartbeat_seconds: 300       # log the trader's status this often (null = never)
   heartbeat_file: null         # a file path, rewritten with the status at each heartbeat
-  alert_on: [fill, error, session]  # alerts sent to $TRADING_ALERT_WEBHOOK, if it is set
+  alert_on: [fill, error, session, report]  # alerts sent to $TRADING_ALERT_WEBHOOK, if set

@@ -183,6 +183,19 @@ def test_session_is_stored_as_a_paper_run(tmp_path: Path) -> None:
     assert _db_rows(db, "SELECT quantity, fill_price FROM fills") == [(100, 106.0)]
 
 
+def test_the_warm_up_bars_are_stored_apart_from_the_traded_ones(tmp_path: Path) -> None:
+    db = tmp_path / "paper.db"
+    broker, clock = _world()
+    config = _config(**{"persistence.enabled": True, "persistence.db_path": str(db)})
+    _trader(broker, clock, config).run()
+
+    day = [(DAY0 + timedelta(days=n)).isoformat() for n in range(8)]
+    assert _db_rows(db, "SELECT run_id, timestamp, close FROM warmup_bars") == [
+        ("t1", day[2], 102.0), ("t1", day[3], 103.0), ("t1", day[4], 104.0)
+    ]  # fmt: skip
+    assert _db_rows(db, "SELECT timestamp FROM market_data") == [(t,) for t in day[5:8]]
+
+
 # --------------------------------------------------------------------------- warm-up
 
 

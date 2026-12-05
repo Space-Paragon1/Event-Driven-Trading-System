@@ -193,6 +193,22 @@ URL in place of `https://hc-ping.com/YOUR-CHECK-ID`:
 */5 * * * * cd $HOME/Event-Driven-Trading-System && docker compose exec -T trader trading health --config /config/paper.yaml > /dev/null && curl -fsS -m 10 --retry 3 -o /dev/null https://hc-ping.com/YOUR-CHECK-ID
 ```
 
+**Daily report.** `trading compare` replays the session's bars through a backtest of the
+same config and reports how paper trading differs: fill prices in basis points, fills on one
+side only, commissions, and equity (see
+[Paper against backtest](../README.md#paper-against-backtest)). To have it posted to the
+webhook every weekday after the close, add this line with `crontab -e`:
+
+```cron
+30 21 * * 1-5 cd $HOME/Event-Driven-Trading-System && docker compose exec -T trader trading compare --config /config/paper.yaml --alert > /dev/null
+```
+
+With daily bars, a day is complete once the trader has traded its bar, a minute before the
+next open. So the report after Monday's close covers the previous Friday, and Monday's
+fills are listed as pending. The first fill compares cleanly when the trader is started
+before the open, after midnight New York time. Started later, it fills when it starts,
+while the backtest fills at the open of the bar being formed.
+
 ## 8. Backups
 
 The run store (`/data/trading.db`) is what lets a restarted trader resume its session. If

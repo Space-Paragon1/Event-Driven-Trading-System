@@ -6,6 +6,8 @@ import sqlite3
 
 from trading.errors import DataError
 
+# A new table needs no new version: every version creates the tables it
+# knows, and older ones leave the others alone. Bump it to change a table.
 SCHEMA_VERSION = 4
 
 _TABLES = """
@@ -21,6 +23,10 @@ CREATE TABLE IF NOT EXISTS runs (
     resumed_from TEXT
 );
 CREATE TABLE IF NOT EXISTS market_data (
+    run_id TEXT NOT NULL, symbol TEXT, timestamp TEXT,
+    open REAL, high REAL, low REAL, close REAL, volume INTEGER
+);
+CREATE TABLE IF NOT EXISTS warmup_bars (
     run_id TEXT NOT NULL, symbol TEXT, timestamp TEXT,
     open REAL, high REAL, low REAL, close REAL, volume INTEGER
 );
@@ -76,6 +82,7 @@ CREATE TABLE IF NOT EXISTS sweep_results (
 
 _INDEXES = """
 CREATE INDEX IF NOT EXISTS idx_market_data_run ON market_data(run_id);
+CREATE INDEX IF NOT EXISTS idx_warmup_bars_run ON warmup_bars(run_id);
 CREATE INDEX IF NOT EXISTS idx_signals_run ON signals(run_id);
 CREATE INDEX IF NOT EXISTS idx_orders_run ON orders(run_id);
 CREATE INDEX IF NOT EXISTS idx_approved_orders_run ON approved_orders(run_id);

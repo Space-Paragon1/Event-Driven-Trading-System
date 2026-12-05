@@ -27,7 +27,9 @@ DATA_SOURCES = ("synthetic", "csv", "yfinance")
 ORDER_TYPES = ("market", "limit")
 TIMES_IN_FORCE = ("day", "gtc")
 DATA_FEEDS = ("iex", "sip")  # Alpaca market data: iex is free, sip needs a subscription
-ALERT_KINDS = ("fill", "error", "session")  # what a paper trader can send to a webhook
+# What can go to the alert webhook: a paper trader's fills, errors and session
+# starts and ends, and the daily report from ``trading compare --alert``.
+ALERT_KINDS = ("fill", "error", "session", "report")
 
 # Alpaca bar sizes for paper trading.
 TIMEFRAMES: dict[str, timedelta] = {
