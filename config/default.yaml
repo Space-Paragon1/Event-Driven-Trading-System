@@ -89,6 +89,9 @@ portfolio:
 metrics:
   periods_per_year: null       # null = infer (252 for daily, 52 weekly, ...)
   risk_free_rate: 0.0          # annual, for Sharpe and Sortino
+  bootstrap: 0                 # resamples for Sharpe and return confidence intervals; 0: off
+  confidence: 0.95
+  bootstrap_block: null        # mean block length in bars; null: bars ** (1/3)
 
 persistence:
   enabled: true

@@ -482,6 +482,25 @@ Walk-forward efficiency is out-of-sample CAGR over mean in-sample CAGR. Well bel
 much of the in-sample result came from fitting noise. On synthetic random-walk data like
 this, all of it is noise, which is exactly what the check should reveal.
 
+### Confidence intervals
+
+A Sharpe ratio from one backtest is a single draw. `--bootstrap N` (or
+`metrics.bootstrap: N`) resamples the per-bar returns `N` times and reports the range
+that holds the central 95 % (`metrics.confidence`) of the resampled Sharpe ratios and
+total returns, after a backtest or for walk-forward's chained out-of-sample period:
+
+```text
+95 % confidence (stationary bootstrap, 2000 resamples, mean block 8 bars)
+  Sharpe ratio         -1.772  to     0.782
+  Total return        -28.12 %  to   +15.56 %
+```
+
+Returns are drawn in blocks of random length, averaging the cube root of the number of
+bars (`metrics.bootstrap_block` to choose), so the volatility clustering of real returns
+survives resampling. An interval that spans zero means the run cannot tell the strategy
+from luck. The resampling is seeded, so a rerun gives the same interval. Sweeps do not
+bootstrap each run.
+
 `trading runs` lists stored backtests, paper sessions, sweeps and walk-forward runs, newest
 first.
 

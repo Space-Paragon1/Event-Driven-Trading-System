@@ -30,6 +30,7 @@ from trading.market_data.csv_loader import CSVFeed
 from trading.market_data.feed import Feed, SyntheticFeed, merge_feeds
 from trading.market_data.state import MarketState
 from trading.market_data.yfinance_loader import YFinanceFeed
+from trading.metrics.bootstrap import ConfidenceIntervals, bootstrap
 from trading.metrics.calculator import PerformanceMetrics, PerformanceReport, SymbolStats
 from trading.metrics.trades import Trade
 from trading.order_manager.exits import ExitManager
@@ -59,6 +60,9 @@ class BacktestResult:
     fills: tuple[FillEvent, ...]
     trades: tuple[Trade, ...]
     symbol_stats: tuple[SymbolStats, ...] = field(default=())
+    # The buy-and-hold benchmark's value at the start and at each equity point, from 1.0
+    benchmark_curve: tuple[float, ...] = field(default=())
+    confidence: ConfidenceIntervals | None = None  # with metrics.bootstrap
 
     @property
     def label(self) -> str:
@@ -83,6 +87,7 @@ class BacktestResult:
             "end": self.end.isoformat() if self.end else None,
             "metrics": self.report.to_dict(),
             "by_symbol": [s.to_dict() for s in self.symbol_stats],
+            **({"confidence": self.confidence.to_dict()} if self.confidence else {}),
         }
 
     def __str__(self) -> str:
@@ -96,6 +101,8 @@ class BacktestResult:
         out = header + "\n" + str(self.report)
         if len(self.symbol_stats) > 1:
             out += "\n" + _symbol_table(self.symbol_stats)
+        if self.confidence is not None:
+            out += "\n" + str(self.confidence)
         return out
 
 
@@ -211,6 +218,16 @@ class BacktestEngine:
                 )
 
             report = metrics.report()
+            confidence = None
+            if cfg.metrics.bootstrap:
+                confidence = bootstrap(
+                    [metrics.starting_equity, *(e for _, e in metrics.equity_curve)],
+                    metrics.periods_per_year,
+                    metrics.risk_free_rate,
+                    resamples=cfg.metrics.bootstrap,
+                    confidence=cfg.metrics.confidence,
+                    block=cfg.metrics.bootstrap_block,
+                )
             if db is not None:
                 db.finish_run(report.to_dict())
 
@@ -225,6 +242,8 @@ class BacktestEngine:
             fills=tuple(metrics.fills),
             trades=tuple(metrics.trades),
             symbol_stats=metrics.symbol_stats(),
+            benchmark_curve=tuple(metrics.benchmark_curve()),
+            confidence=confidence,
         )
 
 

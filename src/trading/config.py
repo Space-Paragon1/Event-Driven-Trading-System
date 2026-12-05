@@ -346,12 +346,23 @@ class PortfolioConfig:
 class MetricsConfig:
     periods_per_year: float | None = None  # None = infer from the data source / interval
     risk_free_rate: float = 0.0
+    # Bootstrap confidence intervals for the Sharpe ratio and return: resamples, 0 = off
+    bootstrap: int = 0
+    confidence: float = 0.95
+    bootstrap_block: int | None = None  # mean block length in bars; None = bars ** (1/3)
 
     def __post_init__(self) -> None:
         _check(
             self.periods_per_year is None or self.periods_per_year > 0,
             "metrics.periods_per_year",
             "must be positive",
+        )
+        _check(self.bootstrap >= 0, "metrics.bootstrap", "must be >= 0")
+        _check(0 < self.confidence < 1, "metrics.confidence", "must be in (0, 1)")
+        _check(
+            self.bootstrap_block is None or self.bootstrap_block >= 1,
+            "metrics.bootstrap_block",
+            "must be at least 1",
         )
 
 

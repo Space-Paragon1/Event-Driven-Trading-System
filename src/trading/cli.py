@@ -106,6 +106,10 @@ def build_parser(command: str = "run") -> argparse.ArgumentParser:
     out.add_argument("--db", dest="db_path", metavar="PATH", help="SQLite database path")
     out.add_argument("--no-db", action="store_true", help="do not store results in SQLite")
     out.add_argument("--json", action="store_true", help="print the result as JSON")
+    if command != "sweep":
+        out.add_argument("--bootstrap", type=int, metavar="N",
+                         help="confidence intervals for the Sharpe ratio and return, "
+                              "from N resamples (e.g. 2000)")  # fmt: skip
     if command == "run":
         out.add_argument("--chart", action="store_true", help="show the chart in a window")
         out.add_argument("--save-chart", metavar="PATH", help="save the chart (PNG/SVG/PDF)")
@@ -332,6 +336,7 @@ def config_from_args(args: argparse.Namespace) -> BacktestConfig:
         "simulation.end": args.end,
         "simulation.interval": args.interval,
         "simulation.cache_dir": args.cache_dir,
+        "metrics.bootstrap": getattr(args, "bootstrap", None),
         "strategy.type": args.strategy,
         "order_manager.sizing": args.sizing,
         "order_manager.quantity": args.quantity,
@@ -544,6 +549,7 @@ def _walk_forward_text(wf: Any, sweep_id: str | None) -> str:
         "",
         "Out-of-sample (test windows chained):",
         str(wf.oos_report),
+        *([str(wf.oos_confidence)] if wf.oos_confidence else []),
         f"Walk-forward efficiency (OOS CAGR / IS CAGR): {eff}",
     ]
     return "\n".join(lines) + "\n"

@@ -144,6 +144,7 @@ class Outcome:
     error: str | None = None
     equity: tuple[tuple[datetime, float], ...] = ()
     pnls: tuple[float, ...] = field(default=())
+    benchmark: tuple[float, ...] = ()  # the buy and hold at the start and at each equity point
 
 
 _STATE: tuple[BacktestConfig, list[MemoryFeed]] | None = None
@@ -169,7 +170,8 @@ def _execute(task: Task) -> Outcome:
         return Outcome(None, f"no data: {exc}")
     if not task.keep_series:
         return Outcome(result.report)
-    return Outcome(result.report, None, result.equity_curve, tuple(t.pnl for t in result.trades))
+    pnls = tuple(t.pnl for t in result.trades)
+    return Outcome(result.report, None, result.equity_curve, pnls, result.benchmark_curve)
 
 
 def run_tasks(
@@ -237,7 +239,7 @@ def run_sweep(
     """
     check_metric(metric)
     check_grid(grid, config)
-    base = config.with_overrides({"persistence.enabled": False})
+    base = config.with_overrides({"persistence.enabled": False, "metrics.bootstrap": 0})
     data = list(feeds) if feeds is not None else load_feeds(config)
     params = list(grid)
     outcomes = run_tasks(base, data, [Task(p) for p in params], jobs=jobs, progress=progress)

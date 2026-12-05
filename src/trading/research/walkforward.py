@@ -12,6 +12,7 @@ from trading.config import BacktestConfig
 from trading.errors import ConfigError
 from trading.market_data.feed import MemoryFeed, timeline
 from trading.metrics import stats
+from trading.metrics.bootstrap import ConfidenceIntervals, bootstrap
 from trading.metrics.calculator import PerformanceReport
 from trading.research.grid import ParamGrid, Scalar
 from trading.research.sweep import (
@@ -65,6 +66,7 @@ class WalkForwardResult:
     oos_equity: tuple[tuple[datetime, float], ...]
     oos_report: PerformanceReport
     efficiency: float  # out-of-sample CAGR / mean in-sample CAGR
+    oos_confidence: ConfidenceIntervals | None = None  # with metrics.bootstrap
 
     def table(self) -> str:
         keys = list(self.grid)
@@ -94,6 +96,11 @@ class WalkForwardResult:
             "anchored": self.anchored,
             "efficiency": None if math.isnan(self.efficiency) else round(self.efficiency, 4),
             "out_of_sample": self.oos_report.to_dict(),
+            **(
+                {"out_of_sample_confidence": self.oos_confidence.to_dict()}
+                if self.oos_confidence
+                else {}
+            ),
             "folds": [f.to_dict(self.metric) for f in self.folds],
         }
 
@@ -143,7 +150,7 @@ def run_walk_forward(
     """
     check_metric(metric)
     check_grid(grid, config)
-    base = config.with_overrides({"persistence.enabled": False})
+    base = config.with_overrides({"persistence.enabled": False, "metrics.bootstrap": 0})
     data = list(feeds) if feeds is not None else load_feeds(config)
     times = timeline(data)
     windows = fold_windows(len(times), train_bars, test_bars, anchored)
@@ -214,6 +221,19 @@ def run_walk_forward(
     in_sample = [f.train_report.cagr_pct for f in folds if f.train_report and f.test_report]
     is_cagr = math.fsum(in_sample) / len(in_sample) if in_sample else math.nan
     efficiency = oos_report.cagr_pct / is_cagr if is_cagr and is_cagr > 0 else math.nan
+    m = config.metrics
+    oos_confidence = (
+        bootstrap(
+            [cash, *(e for _, e in oos_equity)],
+            config.periods_per_year,
+            m.risk_free_rate,
+            resamples=m.bootstrap,
+            confidence=m.confidence,
+            block=m.bootstrap_block,
+        )
+        if m.bootstrap
+        else None
+    )
 
     return WalkForwardResult(
         metric=metric,
@@ -225,6 +245,7 @@ def run_walk_forward(
         oos_equity=tuple(oos_equity),
         oos_report=oos_report,
         efficiency=efficiency,
+        oos_confidence=oos_confidence,
     )
 
 
@@ -258,6 +279,8 @@ def _combine(
     ppy = config.periods_per_year
     rf = config.metrics.risk_free_rate
     returns = stats.simple_returns(equity)
+    # Each test window's benchmark restarts at 1.0, as its equity restarts at *start*.
+    bench = [r for t in tests for r in stats.simple_returns(t.benchmark)]
     cagr = stats.cagr(equity, ppy)
     depth, bars = stats.max_drawdown(equity)
     pnls = [p for t in tests for p in t.pnls]
@@ -287,6 +310,10 @@ def _combine(
         turnover=round(math.fsum(r.turnover for r in reports), 4),
         risk_vetoes=sum(r.risk_vetoes for r in reports),
         cancelled_orders=sum(r.cancelled_orders for r in reports),
+        alpha_pct=round(stats.alpha(returns, bench, ppy, rf) * 100, 4),
+        beta=round(stats.beta(returns, bench), 4),
+        information_ratio=round(stats.information_ratio(returns, bench, ppy), 4),
+        tracking_error_pct=round(stats.tracking_error(returns, bench, ppy) * 100, 4),
     )
 
 

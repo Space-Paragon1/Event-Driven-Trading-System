@@ -13,8 +13,18 @@ All notable changes to this project are documented here. The format follows
   amounts and holds; a symbol not trading yet counts as cash. Alpha is Jensen's, annualised
   over `metrics.risk_free_rate`. The report adds `alpha_pct`, `beta`, `information_ratio`
   and `tracking_error_pct` (with defaults, so stored reports still load), and sweeps and
-  walk-forward runs can rank by them, `tracking_error_pct` lowest first.
-  `PerformanceMetrics.benchmark_curve()` returns the benchmark's value at each bar.
+  walk-forward runs can rank by them, `tracking_error_pct` lowest first. Walk-forward's
+  out-of-sample report chains each test window's benchmark, as it chains their equity.
+  `PerformanceMetrics.benchmark_curve()` returns the benchmark's value at each bar, as
+  does `BacktestResult.benchmark_curve`.
+- **Bootstrap confidence intervals** for the Sharpe ratio and total return:
+  `--bootstrap N` (`metrics.bootstrap`) on a backtest or a walk-forward run resamples the
+  per-bar returns `N` times with the stationary bootstrap (blocks of random length
+  averaging `metrics.bootstrap_block`, by default the cube root of the bars) and prints
+  the central `metrics.confidence` (0.95) range of each. Seeded, so reruns agree. In
+  `--json` output as `confidence` (`out_of_sample_confidence` for walk-forward), and on
+  `BacktestResult.confidence` and `WalkForwardResult.oos_confidence`. Sweeps never
+  bootstrap their runs.
 - A `paper` config section (`timeframe`, `warmup_bars`, `poll_seconds`, `settle_seconds`,
   `feed`), so a paper-trading session is described by one file. The `paper` command's
   options override it, and each stored session records the settings it ran with.
