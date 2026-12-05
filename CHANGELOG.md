@@ -65,6 +65,11 @@ All notable changes to this project are documented here. The format follows
 - `trading health`: reads a paper trader's heartbeat file and exits 0 if the trader is
   running and on time, or 1 if it stopped, halted, failed or went quiet. The Compose
   health check uses it.
+- A deployment guide, [`docs/deployment.md`](docs/deployment.md), from a fresh cloud VM to
+  an unattended paper trader. It covers preparing and securing the VM, secrets, a dry run,
+  daily operation, monitoring with a dead man's switch, nightly backups of the run store,
+  updates and rollbacks, and troubleshooting. A test checks that every `trading` command
+  in the guide and the README is valid.
 - `TargetEvent`: the order manager publishes each change of a symbol's target position,
   and the run store records it in a new `targets` table.
 - `runs.resumed_from` links a resumed session to the one it continued. The SQLite schema is

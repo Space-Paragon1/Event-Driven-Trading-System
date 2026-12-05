@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import re
+import shlex
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+import pytest
 import yaml
 
-from trading.cli import build_parser
+from trading.cli import COMMANDS, build_parser
 from trading.config import BacktestConfig
 from trading.live.alerts import WEBHOOK_ENV
 from trading.live.alpaca import KEY_ENV, SECRET_ENV
@@ -76,3 +79,57 @@ def test_the_image_leaves_secrets_out_and_runs_unprivileged() -> None:
     assert users[-1] not in ("root", "0")
     assert all(name not in dockerfile for name in (KEY_ENV, SECRET_ENV, WEBHOOK_ENV))
     assert 'ENTRYPOINT ["trading"]' in dockerfile
+
+
+# --------------------------------------------------------------------------- documented commands
+
+_SHELL_OPERATORS = set("();<>|&$")
+
+
+def _documented_commands(path: Path) -> list[list[str]]:
+    """The arguments of every ``trading`` command in *path*'s code blocks.
+
+    That is ``trading ...``, ``docker compose exec trader trading ...`` and
+    ``docker compose run trader ...`` (the image's entrypoint is ``trading``).
+    """
+    found: list[list[str]] = []
+    for block in re.findall(r"```[a-z]*\n(.*?)```", path.read_text(), re.DOTALL):
+        for line in block.replace("\\\n", " ").splitlines():
+            lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            segment: list[str] = []
+            for word in [*lexer, ";"]:
+                if set(word) <= _SHELL_OPERATORS:  # &&, |, >, $( ... ) and so on
+                    args = _trading_args(segment)
+                    if args is not None:
+                        found.append(args)
+                    segment = []
+                else:
+                    segment.append(word)
+    return found
+
+
+def _trading_args(words: list[str]) -> list[str] | None:
+    if words[:1] == ["trading"]:
+        return words[1:]
+    if words[:2] != ["docker", "compose"] or "trader" not in words:
+        return None
+    at = words.index("trader")
+    options, rest = words[2:at], words[at + 1 :]
+    if options[:1] == ["exec"] and rest[:1] == ["trading"]:
+        return rest[1:]
+    if options[:1] == ["run"] and "--entrypoint" not in options:
+        return rest
+    return None
+
+
+@pytest.mark.parametrize("doc", ["docs/deployment.md", "README.md"])
+def test_documented_commands_are_valid(doc: str) -> None:
+    commands = _documented_commands(ROOT / doc)
+    assert len(commands) >= 5
+    for args in commands:
+        named = bool(args) and args[0] in COMMANDS  # else the default command, run
+        try:
+            build_parser(args[0] if named else "run").parse_args(args[1:] if named else args)
+        except SystemExit:
+            pytest.fail(f"{doc}: invalid command: trading {shlex.join(args)}")

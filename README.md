@@ -641,6 +641,9 @@ The image alone runs any command, for example a backtest:
 `docker run --rm event-driven-trading-system --bars 500 --no-db`. Outside Docker,
 `trading health --config my.yaml` exits 0 if the trader is healthy and 1 if not.
 
+The [deployment guide](docs/deployment.md) takes it from a fresh cloud VM to a trader
+that runs unattended, with monitoring, backups and updates.
+
 ## Configuration
 
 Settings come from built-in defaults, then an optional YAML file (`--config`), then CLI
