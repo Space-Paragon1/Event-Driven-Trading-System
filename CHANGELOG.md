@@ -36,6 +36,10 @@ All notable changes to this project are documented here. The format follows
   ten-symbol, ten-year backtest. CI measures it on every push to `main`, keeps the history
   on the site's Benchmarks page, and warns when it falls below three quarters of the
   recent median.
+- **Release workflow.** Pushing a tag `vX.Y.Z` checks it against the version and the
+  changelog, runs the tests, publishes to PyPI with trusted publishing, and creates the
+  GitHub release with the changelog's notes. [`RELEASING.md`](RELEASING.md) has the
+  one-time PyPI setup and the steps of a release.
 - **Examples** in [`examples/`](examples/README.md): a custom strategy backtested
   against buy and hold, a parallel sweep with its deflated Sharpe ratio, walk-forward
   validation with a bootstrap interval, and a custom strategy paper trading against Alpaca.

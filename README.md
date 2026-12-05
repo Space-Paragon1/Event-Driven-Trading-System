@@ -908,8 +908,8 @@ adds a tutorial, an architecture guide, a reference of every config key and the 
 reference to this README. CI builds it on every pull request; on `main` it also measures
 coverage (the badge above) and throughput
 ([Benchmarks](https://space-paragon1.github.io/Event-Driven-Trading-System/benchmarks/)), and deploys
-it. What counts as public API, and how it is deprecated, is in
-[Stability](docs/stability.md).
+it. [`RELEASING.md`](RELEASING.md) explains how releases reach PyPI. What counts as public
+API, and how it is deprecated, is in [Stability](docs/stability.md).
 
 Without `make`: `ruff check . && ruff format --check . && mypy && pytest --cov`.
 
