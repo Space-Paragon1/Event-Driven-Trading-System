@@ -28,6 +28,7 @@ from trading.errors import BrokerError, ConfigError, TradingError
 from trading.events.types import CARRIED, Direction, EndOfBarEvent, FillEvent, MarketDataEvent
 from trading.live.alpaca import Account
 from trading.live.execution import Broker, BrokerExecution
+from trading.live.heartbeat import Heartbeat, TraderStatus
 from trading.live.resume import (
     PreviousSession,
     ResumedState,
@@ -35,6 +36,7 @@ from trading.live.resume import (
     find_previous_session,
     reconcile,
 )
+from trading.logger.structured import log_context
 from trading.market_data.calendar import MarketCalendar, Session, day_start, trading_day
 from trading.market_data.feed import MemoryFeed, merge_feeds
 from trading.market_data.state import MarketState
@@ -42,6 +44,7 @@ from trading.metrics.calculator import PerformanceMetrics, PerformanceReport
 from trading.order_manager.exits import ExitManager
 from trading.order_manager.manager import OrderManager
 from trading.persistence.sqlite_writer import SQLiteWriter
+from trading.portfolio.tracker import PortfolioTracker
 from trading.signal.base import AnyStrategy
 from trading.signal.registry import build_strategy
 
@@ -174,6 +177,11 @@ class PaperTrader:
     the previous session never saw are carried into trading. With no
     earlier session, it starts a new one.
 
+    **Heartbeat.** Every ``paper.heartbeat_seconds``, while it trades and
+    while it sleeps, the trader logs its status (see :class:`TraderStatus`)
+    and rewrites ``paper.heartbeat_file`` with it, if set. A last beat
+    reports how the session ended. See :class:`Heartbeat`.
+
     With ``dry_run`` the bars are live but fills come from the execution
     simulator, and nothing is sent to the broker.
 
@@ -264,6 +272,17 @@ class PaperTrader:
         self._halted = False
         self._sent_today = 0  # orders sent to the broker today before the session started
         self._sleeping = False
+        self.heartbeat = Heartbeat(
+            paper.heartbeat_seconds,
+            Path(paper.heartbeat_file) if paper.heartbeat_file else None,
+            self._clock,
+        )
+        # The session's moving parts, for the heartbeat.
+        self._tracker: PortfolioTracker | None = None
+        self._exec: BrokerExecution | None = None
+        self._iteration = 0
+        self._traded = 0
+        self._failures = 0
 
     @property
     def symbols(self) -> tuple[str, ...]:
@@ -274,7 +293,8 @@ class PaperTrader:
         self._stopped_by = None
         self._halted = False
         self._sleeping = False
-        with self._stop_signals():
+        self._iteration = self._traded = self._failures = 0
+        with log_context(run_id=self.run_id), self._stop_signals():
             return self._run()
 
     def _run(self) -> PaperResult:
@@ -330,6 +350,8 @@ class PaperTrader:
         components = build_components(
             cfg, strategy, execution, market=market, metrics=metrics, starting_equity=equity
         )
+        self._tracker = _find(components, PortfolioTracker)
+        self._exec = broker_exec
         if resumed is not None and cfg.exits.stop_loss_atr is not None:
             exits = _find(components, ExitManager)
             for symbol, stop in resumed.stops.items():
@@ -350,7 +372,6 @@ class PaperTrader:
             )
             writer.register(bus)
 
-        traded = 0
         ok = False
         try:
             if resumed is not None:
@@ -359,7 +380,7 @@ class PaperTrader:
                 carried.replay(bus, after=previous.seen_until if previous else None)
             if writer is not None:
                 writer.commit()  # what the next session resumes from
-            traded = self._loop(bus, broker_exec, writer)
+            self._loop(bus, broker_exec, writer)
             ok = True
         finally:
             if broker_exec is not None:
@@ -373,6 +394,7 @@ class PaperTrader:
                 if ok:
                     writer.finish_run(report.to_dict() if report else {})
                 writer.close()
+            self._beat("halted" if self._halted else "stopped" if ok else "failed")
 
         return PaperResult(
             run_id=self.run_id,
@@ -381,7 +403,7 @@ class PaperTrader:
             timeframe=self.timeframe,
             dry_run=self.dry_run,
             warmup_bars=warmed,
-            bars=traded,
+            bars=self._traded,
             report=report,
             positions={s.symbol: s.final_position for s in metrics.symbol_stats()},
             resumed_from=previous.run_id if previous else None,
@@ -471,16 +493,13 @@ class PaperTrader:
 
     def _loop(
         self, bus: EventBus, broker_exec: BrokerExecution | None, writer: SQLiteWriter | None
-    ) -> int:
-        traded = 0
-        failures = 0
-        iteration = 0
+    ) -> None:
         try:
             while self._stopped_by is None:
-                if self.max_iterations is not None and iteration >= self.max_iterations:
+                if self.max_iterations is not None and self._iteration >= self.max_iterations:
                     self._stopped_by = "max iterations"
                     break
-                iteration += 1
+                self._iteration += 1
                 try:
                     if broker_exec is not None:
                         engaged = self._kill_switch()
@@ -491,7 +510,7 @@ class PaperTrader:
                         bus.run()
                     for timestamp, bars in self._new_slices():
                         _publish_slice(bus, timestamp, bars)
-                        traded += 1
+                        self._traded += 1
                     if broker_exec is not None:
                         broker_exec.sync()  # rest new protective orders at the broker
                         bus.run()
@@ -499,14 +518,14 @@ class PaperTrader:
                             self._halt("daily order limit", broker_exec.limit_reached)
                     if writer is not None:
                         writer.commit()
-                    failures = 0
+                    self._failures = 0
                 except BrokerError as exc:
-                    failures += 1
-                    log.warning("Broker request failed (%d in a row): %s", failures, exc)
-                    if failures >= MAX_CONSECUTIVE_ERRORS:
+                    self._failures += 1
+                    log.warning("Broker request failed (%d in a row): %s", self._failures, exc)
+                    if self._failures >= MAX_CONSECUTIVE_ERRORS:
                         raise
                 if self._stopped_by is None and (
-                    self.max_iterations is None or iteration < self.max_iterations
+                    self.max_iterations is None or self._iteration < self.max_iterations
                 ):
                     self._rest(self._pause())
         except KeyboardInterrupt:
@@ -514,7 +533,6 @@ class PaperTrader:
             log.info("Interrupted; stopping")
         if self._stopped_by in STOP_SIGNALS:
             log.info("Stopping on %s", self._stopped_by)
-        return traded
 
     def _new_slices(self) -> list[tuple[datetime, list[MarketDataEvent]]]:
         last = self._last
@@ -558,7 +576,7 @@ class PaperTrader:
         return f"kill switch {path} is engaged" + (f" ({note})" if note else "")
 
     def _halt(self, name: str, reason: str) -> None:
-        log.error("Halting: %s", reason)
+        log.error("Halting: %s", reason, extra={"event": "halt", "limit": name, "reason": reason})
         self._stopped_by = self._stopped_by or name
         self._halted = True
 
@@ -591,6 +609,15 @@ class PaperTrader:
             raise _Wakeup
 
     def _rest(self, seconds: float) -> None:
+        """Sleep for *seconds* unless told to stop, beating the heartbeat when it is due."""
+        while seconds > 0 and self._stopped_by is None:
+            self._beat()
+            until_beat = self.heartbeat.wait()
+            nap = seconds if until_beat is None else min(seconds, until_beat)
+            self._nap(nap)
+            seconds -= nap
+
+    def _nap(self, seconds: float) -> None:
         """Sleep for *seconds*, unless told to stop; a stop signal cuts it short.
 
         The handler raises :class:`_Wakeup` only for the first signal and only
@@ -605,6 +632,34 @@ class PaperTrader:
             pass
         finally:
             self._sleeping = False
+
+    # ------------------------------------------------------------------ heartbeat
+
+    def _beat(self, state: str = "running") -> None:
+        """Report the status: when a beat is due while running, and always once finished."""
+        if self.heartbeat.enabled and (state != "running" or self.heartbeat.due()):
+            self.heartbeat.beat(self._status(state))
+
+    def _status(self, state: str) -> TraderStatus:
+        tracker = self._tracker
+        assert tracker is not None
+        broker_exec = self._exec
+        now = self._clock()
+        return TraderStatus(
+            run_id=self.run_id,
+            state=state,
+            stopped_by=self._stopped_by,
+            dry_run=self.dry_run,
+            market_open=self._calendar.is_open(now),
+            iterations=self._iteration,
+            bars=self._traded,
+            last_bar=self._last,
+            equity=tracker.equity,
+            positions={s: tracker.position(s).quantity for s in self.symbols},
+            working_orders=broker_exec.working_orders if broker_exec else None,
+            orders_today=broker_exec.sent_today if broker_exec else None,
+            broker_failures=self._failures,
+        )
 
     # ------------------------------------------------------------------ market calendar
 

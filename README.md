@@ -537,6 +537,44 @@ exits with status 1:
 refuses new exposure for the rest of the day, and backtests apply it too. A dry run sends
 no orders, so it ignores the kill switch and the order limit.
 
+### Logs and heartbeat
+
+Logs go to stderr as text. With `--log-format json`, or `TRADING_LOG_FORMAT=json` in the
+environment (handy in a container), each line is a JSON object instead, ready for a log
+collector. Every line has `time` (UTC), `level`, `logger` and `message`. Lines from a paper
+session add its `run_id`. Lines about an event add `event` (`fill`, `order`, `risk_veto`,
+`halt`, `heartbeat` and so on) and the event's fields. A fill, shown here over several
+lines:
+
+```json
+{"time": "2024-06-03T13:30:41.512+00:00", "level": "INFO", "logger": "trading.events",
+ "message": "[Fill]       SPY 2024-05-31 04:00+00:00  O000001 BUY 100 @ 527.3700  comm=1.00",
+ "run_id": "3f9c1e2a7b4d", "event": "fill", "timestamp": "2024-05-31T04:00:00+00:00",
+ "symbol": "SPY", "fill_id": "F000001", "order_id": "O000001", "direction": "BUY",
+ "quantity": 100, "fill_price": 527.37, "commission": 1.0}
+```
+
+Every `paper.heartbeat_seconds` (default 300), while trading and while asleep, the trader
+logs a heartbeat. It says whether the market is open, the bars traded and the last one,
+the virtual account's equity and positions, working orders, orders sent today, and broker
+requests that failed in a row. Set `paper.heartbeat_file` and each heartbeat also rewrites
+that file with the status as JSON. A last heartbeat records how the session ended: `state`
+is `running` while it runs, then `stopped`, `halted` or `failed`.
+
+```yaml
+paper:
+  heartbeat_seconds: 300               # null turns the heartbeat off
+  heartbeat_file: data/heartbeat.json
+```
+
+The file's age tells a working trader from a stuck or dead one, overnight too. A health
+check can call the trader unhealthy once the file is older than twice `heartbeat_seconds`
+plus `poll_seconds`, or once `state` is no longer `running`:
+
+```bash
+find data/heartbeat.json -mmin -12 | grep -q . && grep -q '"state": "running"' data/heartbeat.json
+```
+
 ## Configuration
 
 Settings come from built-in defaults, then an optional YAML file (`--config`), then CLI
@@ -644,10 +682,10 @@ src/trading/
 ├── portfolio/                 # position accounting, PortfolioTracker
 ├── metrics/                   # pure stats, round-trip trades, report
 ├── research/                  # parameter grids, sweeps, walk-forward
-├── live/                      # Alpaca client, broker execution, paper trader
+├── live/                      # Alpaca client, broker execution, paper trader, heartbeat
 ├── persistence/               # SQLite schema, run and sweep storage
 ├── visualization/chart.py
-├── logger/handler.py
+├── logger/                    # event log lines, JSON log format
 ├── config.py                  # typed, validated configuration
 └── cli.py                     # the trading command
 ```

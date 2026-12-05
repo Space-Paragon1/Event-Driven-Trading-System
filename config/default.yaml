@@ -97,3 +97,5 @@ paper:                         # trading paper (backtests ignore this section)
   resume: false                # continue the latest session on the same symbols (--resume)
   max_orders_per_day: 200      # halt once this many orders went to the broker in a day
   kill_switch: null            # a file path: while that file exists, the trader halts
+  heartbeat_seconds: 300       # log the trader's status this often (null = never)
+  heartbeat_file: null         # a file path, rewritten with the status at each heartbeat

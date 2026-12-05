@@ -76,6 +76,9 @@ def test_unknown_strategy_is_rejected_not_silently_random() -> None:
         ({"risk": {"max_daily_loss_pct": 0}}, "risk.max_daily_loss_pct"),
         ({"paper": {"max_orders_per_day": 0}}, "paper.max_orders_per_day"),
         ({"paper": {"kill_switch": ""}}, "paper.kill_switch"),
+        ({"paper": {"heartbeat_seconds": 0}}, "paper.heartbeat_seconds"),
+        ({"paper": {"heartbeat_file": ""}}, "paper.heartbeat_file"),
+        ({"paper": {"heartbeat_seconds": None, "heartbeat_file": "hb"}}, "paper.heartbeat_file"),
     ],
 )
 def test_invalid_values_report_their_location(data: dict[str, object], where: str) -> None:

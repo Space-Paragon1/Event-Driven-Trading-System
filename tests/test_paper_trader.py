@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import signal
 import sqlite3
 import threading
@@ -21,6 +22,7 @@ from trading.errors import BrokerError, ConfigError, TradingError
 from trading.events.types import Direction, MarketDataEvent
 from trading.live.alpaca import BrokerOrder, BrokerPosition
 from trading.live.trader import PaperResult, PaperTrader
+from trading.logger.structured import JsonFormatter
 from trading.market_data.calendar import Session
 from trading.persistence.sqlite_writer import SQLiteWriter
 from trading.signal.base import Signal, Strategy
@@ -38,8 +40,15 @@ class AlwaysLong(Strategy):
 
 
 def _config(**overrides: Any) -> BacktestConfig:
+    """A config for AAPL; no persistence, and no heartbeat unless a test turns it on."""
     return BacktestConfig().with_overrides(
-        {"simulation.symbols": ["AAPL"], "persistence.enabled": False, **overrides}
+        {
+            "simulation.symbols": ["AAPL"],
+            "persistence.enabled": False,
+            "paper.heartbeat_seconds": None,
+            **overrides,
+        },
+        skip_none=False,
     )
 
 
@@ -305,6 +314,14 @@ def test_transient_broker_errors_are_ridden_out(caplog: pytest.LogCaptureFixture
     assert result.bars == 4  # bars 5 and 6 arrive together once the API recovers
 
 
+def test_only_failures_in_a_row_stop_the_session() -> None:
+    broker, clock = _world()
+    down = BrokerError("timed out")
+    broker.bar_errors = {**dict.fromkeys(range(1, 5), down), **dict.fromkeys(range(6, 10), down)}
+    result = _trader(broker, clock, max_iterations=10).run()  # 4 failures, 1 success, 4 more
+    assert result.stopped_by == "max iterations"
+
+
 def test_persistent_broker_errors_stop_the_session(tmp_path: Path) -> None:
     db = tmp_path / "paper.db"
     broker, clock = _world()
@@ -406,6 +423,14 @@ def test_a_stop_signal_during_the_warm_up_sends_nothing() -> None:
     assert (result.bars, clock.sleeps, result.stopped_by) == (0, [], "SIGTERM")
 
 
+def test_a_trader_can_run_again_after_stopping() -> None:
+    broker, clock = _world()
+    trader = _trader(broker, clock, dry_run=True, max_iterations=2)
+    first, second = trader.run(), trader.run()
+    assert clock.sleeps == [DAY, DAY]  # each run loops twice
+    assert (first.bars, second.bars) == (1, 1)  # and counts only its own bars
+
+
 def test_signal_handlers_are_put_back() -> None:
     before = [signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)]
     broker, clock = _world()
@@ -452,6 +477,8 @@ def test_the_kill_switch_halts_a_running_session(
     assert (result.stopped_by, result.halted) == ("kill switch", True)
     assert "stopped by kill switch (HALTED)" in str(result)
     assert f"Halting: kill switch {kill} is engaged" in caplog.text
+    (halt,) = [r for r in caplog.records if getattr(r, "event", None) == "halt"]
+    assert (halt.levelname, halt.limit) == ("ERROR", "kill switch")  # type: ignore[attr-defined]
 
 
 def test_a_kill_switch_that_cannot_be_read_is_still_engaged(tmp_path: Path) -> None:
@@ -512,6 +539,161 @@ def test_orders_sent_earlier_today_count_towards_the_limit() -> None:
     clock.sleep(DAY)  # the next day
     _trader(broker, clock, config, max_iterations=1, run_id="t4").run()
     assert len(broker.submitted) == 3
+
+
+# --------------------------------------------------------------------------- heartbeat and logs
+
+HOURS_6 = 6 * 3600.0
+
+
+def _beating(path: Path, **overrides: Any) -> BacktestConfig:
+    """A config with a heartbeat every six hours, written to *path*."""
+    return _config(
+        **{"paper.heartbeat_seconds": HOURS_6, "paper.heartbeat_file": str(path), **overrides}
+    )
+
+
+def _read(path: Path) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads(path.read_text())
+    return data
+
+
+def test_the_heartbeat_beats_while_the_trader_sleeps(tmp_path: Path) -> None:
+    path = tmp_path / "heartbeat.json"
+    broker, clock = _world()
+    broker.fill_price = 106.0
+    seen: list[dict[str, Any]] = []
+
+    def sleep(seconds: float) -> None:
+        seen.append(_read(path))
+        clock.sleep(seconds)
+
+    result = _trader(broker, clock, _beating(path), sleep=sleep, max_iterations=2).run()
+    assert clock.sleeps == [HOURS_6] * 4  # a day's sleep in four naps, a beat before each
+    start = DAY0 + timedelta(days=5.5)
+    assert [(s["state"], s["time"]) for s in seen] == [
+        ("running", (start + timedelta(hours=h)).isoformat()) for h in (0, 6, 12, 18)
+    ]
+    first = ("iterations", "bars", "positions", "orders_today", "last_bar")
+    assert {k: seen[0][k] for k in first} == {
+        "iterations": 1,
+        "bars": 0,
+        "positions": {"AAPL": 100},  # the carried entry filled in the first loop
+        "orders_today": 1,
+        "last_bar": (DAY0 + timedelta(days=4)).isoformat(),
+    }
+    assert result.report is not None
+    assert _read(path) == {  # the last beat, once the session is over
+        "time": (start + timedelta(days=1)).isoformat(),
+        "run_id": "t1",
+        "state": "stopped",
+        "stopped_by": "max iterations",
+        "dry_run": False,
+        "market_open": True,  # the fake broker's market never closes
+        "iterations": 2,
+        "bars": 1,
+        "last_bar": (DAY0 + timedelta(days=5)).isoformat(),
+        "equity": round(result.report.final_equity, 2),
+        "positions": {"AAPL": 100},
+        "working_orders": 0,
+        "orders_today": 0,  # a new trading day
+        "broker_failures": 0,
+    }
+
+
+def test_a_heartbeat_is_logged_even_without_a_file(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("INFO")
+    broker, clock = _world()
+    config = _config(**{"paper.heartbeat_seconds": DAY})
+    _trader(broker, clock, config, max_iterations=2).run()
+    beats = [r for r in caplog.records if getattr(r, "event", None) == "heartbeat"]
+    assert [b.state for b in beats] == ["running", "stopped"]  # type: ignore[attr-defined]
+    assert clock.sleeps == [DAY]
+
+
+def test_no_heartbeat_when_it_is_turned_off(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("INFO")
+    broker, clock = _world()
+    _trader(broker, clock).run()
+    assert "Heartbeat" not in caplog.text
+
+
+def test_the_last_beat_reports_a_halt(tmp_path: Path) -> None:
+    path, kill = tmp_path / "heartbeat.json", tmp_path / "KILL"
+    broker, clock = _world()
+
+    def sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        kill.touch()
+
+    config = _beating(path, **{"paper.kill_switch": str(kill)})
+    _trader(broker, clock, config, sleep=sleep, max_iterations=None).run()
+    assert clock.sleeps == [HOURS_6] * 4  # checked before each step, not while sleeping
+    assert {k: _read(path)[k] for k in ("state", "stopped_by", "working_orders")} == {
+        "state": "halted",
+        "stopped_by": "kill switch",
+        "working_orders": 0,  # its unfilled entry was cancelled
+    }
+
+
+def test_the_last_beat_reports_a_failure(tmp_path: Path) -> None:
+    path = tmp_path / "heartbeat.json"
+    broker, clock = _world()
+    broker.bar_errors = {i: BrokerError("down") for i in range(1, 20)}
+    with pytest.raises(BrokerError, match="down"):
+        _trader(broker, clock, _beating(path), max_iterations=None).run()
+    assert {k: _read(path)[k] for k in ("state", "broker_failures")} == {
+        "state": "failed",
+        "broker_failures": 5,
+    }
+
+
+def test_a_dry_run_beats_without_broker_orders(tmp_path: Path) -> None:
+    path = tmp_path / "heartbeat.json"
+    broker, clock = _world()
+    _trader(broker, clock, _beating(path), dry_run=True, max_iterations=1).run()
+    data = _read(path)
+    assert (data["dry_run"], data["working_orders"], data["orders_today"]) == (True, None, None)
+
+
+def test_a_stop_signal_cuts_a_heartbeat_nap_short(tmp_path: Path) -> None:
+    path = tmp_path / "heartbeat.json"
+    broker, clock = _world()
+    asked: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        asked.append(seconds)
+        if len(asked) == 2:
+            signal.raise_signal(signal.SIGTERM)
+        clock.sleep(seconds)
+
+    result = _trader(broker, clock, _beating(path), sleep=sleep, max_iterations=None).run()
+    assert (asked, clock.sleeps) == ([HOURS_6] * 2, [HOURS_6])  # no nap after the signal
+    assert (result.stopped_by, _read(path)["state"]) == ("SIGTERM", "stopped")
+
+
+def test_every_log_line_of_a_session_carries_its_run_id(caplog: pytest.LogCaptureFixture) -> None:
+    lines: list[dict[str, Any]] = []
+
+    class Collect(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            lines.append(json.loads(self.format(record)))
+
+    collect = Collect()
+    collect.setFormatter(JsonFormatter())
+    caplog.set_level("INFO")
+    logging.getLogger("trading").addHandler(collect)
+    try:
+        broker, clock = _world()
+        broker.fill_price = 106.0
+        _trader(broker, clock, _config(**{"paper.heartbeat_seconds": DAY})).run()
+    finally:
+        logging.getLogger("trading").removeHandler(collect)
+    assert lines
+    assert {line.get("run_id") for line in lines} == {"t1"}
+    (fill,) = [line for line in lines if line.get("event") == "fill"]
+    assert (fill["order_id"], fill["direction"], fill["quantity"]) == ("O000001", "BUY", 100)
+    assert any(line.get("event") == "heartbeat" for line in lines)
 
 
 # --------------------------------------------------------------------------- market calendar

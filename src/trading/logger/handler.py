@@ -4,11 +4,18 @@ Trading activity (BUY/SELL signals, orders, approvals, vetoes, fills) logs at
 INFO. Per-bar noise (market data, HOLD signals, portfolio snapshots) logs at
 DEBUG, so a multi-year run stays readable by default and fully traceable with
 ``-v``.
+
+Each line also carries the event as structured fields: ``event`` (such as
+``fill`` or ``risk_veto``) and the event's own fields, which
+:class:`~trading.logger.structured.JsonFormatter` writes out.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import logging
+import re
+from typing import Any
 
 from trading.bus.event_bus import EventBus
 from trading.events.types import (
@@ -48,48 +55,68 @@ class EventLogger:
     # ------------------------------------------------------------------
 
     def _on_market_data(self, e: MarketDataEvent) -> None:
-        logger.debug(
-            "[MarketData] %s %s  O=%.2f H=%.2f L=%.2f C=%.2f V=%d",
+        _log(
+            logging.DEBUG, e, "[MarketData] %s %s  O=%.2f H=%.2f L=%.2f C=%.2f V=%d",
             e.symbol, _ts(e), e.open, e.high, e.low, e.close, e.volume,
         )  # fmt: skip
 
     def _on_signal(self, e: SignalEvent) -> None:
         level = logging.DEBUG if e.direction is Direction.HOLD else logging.INFO
-        logger.log(
-            level, "[Signal]     %s %s  %s strength=%.4f",
+        _log(
+            level, e, "[Signal]     %s %s  %s strength=%.4f",
             e.symbol, _ts(e), e.direction.name, e.strength,
         )  # fmt: skip
 
     def _on_order(self, e: OrderEvent) -> None:
-        logger.info(
-            "[Order]      %s %s  %s %s %d %s  (%s)",
+        _log(
+            logging.INFO, e, "[Order]      %s %s  %s %s %d %s  (%s)",
             e.symbol, _ts(e), e.order_id, e.direction.name, e.quantity, _describe(e), e.tag,
         )  # fmt: skip
 
     def _on_approved_order(self, e: ApprovedOrderEvent) -> None:
-        logger.info("[Approved]   %s %s  %s", e.symbol, _ts(e), e.order_id)
+        _log(logging.INFO, e, "[Approved]   %s %s  %s", e.symbol, _ts(e), e.order_id)
 
     def _on_risk_veto(self, e: RiskVetoEvent) -> None:
-        logger.warning("[RiskVeto]   %s %s  %s  %s", e.symbol, _ts(e), e.order_id, e.reason)
+        _log(
+            logging.WARNING, e, "[RiskVeto]   %s %s  %s  %s",
+            e.symbol, _ts(e), e.order_id, e.reason,
+        )  # fmt: skip
 
     def _on_cancelled(self, e: OrderCancelledEvent) -> None:
-        logger.info(
-            "[Cancelled]  %s %s  %s unfilled=%d  %s",
+        _log(
+            logging.INFO, e, "[Cancelled]  %s %s  %s unfilled=%d  %s",
             e.symbol, _ts(e), e.order_id, e.unfilled_quantity, e.reason,
         )  # fmt: skip
 
     def _on_fill(self, e: FillEvent) -> None:
-        logger.info(
-            "[Fill]       %s %s  %s %s %d @ %.4f  comm=%.2f",
+        _log(
+            logging.INFO, e, "[Fill]       %s %s  %s %s %d @ %.4f  comm=%.2f",
             e.symbol, _ts(e), e.order_id, e.direction.name, e.quantity, e.fill_price, e.commission,
         )  # fmt: skip
 
     def _on_portfolio_update(self, e: PortfolioUpdateEvent) -> None:
         held = " ".join(f"{p.symbol}={p.quantity}" for p in e.positions if p.quantity) or "flat"
-        logger.debug(
-            "[Portfolio]  %s  %s  rpnl=%.2f upnl=%.2f cash=%.2f equity=%.2f",
+        _log(
+            logging.DEBUG, e, "[Portfolio]  %s  %s  rpnl=%.2f upnl=%.2f cash=%.2f equity=%.2f",
             _ts(e), held, e.realized_pnl, e.unrealized_pnl, e.cash, e.equity,
         )  # fmt: skip
+
+
+def _log(level: int, event: Event, msg: str, *args: Any) -> None:
+    if logger.isEnabledFor(level):  # building the fields costs more than the line
+        logger.log(level, msg, *args, extra=event_fields(event))
+
+
+def event_fields(event: Event) -> dict[str, Any]:
+    """*event* as structured log fields: ``event`` (its kind) and its own fields."""
+    fields: dict[str, Any] = {"event": _kind(type(event))}
+    fields.update((f.name, getattr(event, f.name)) for f in dataclasses.fields(event))
+    return fields
+
+
+def _kind(cls: type[Event]) -> str:
+    """``FillEvent`` -> ``fill``, ``RiskVetoEvent`` -> ``risk_veto``."""
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", cls.__name__.removesuffix("Event")).lower()
 
 
 def _describe(order: OrderEvent) -> str:

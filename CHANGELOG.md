@@ -38,6 +38,16 @@ All notable changes to this project are documented here. The format follows
   usual: open orders cancelled, protective exits left resting, the report printed and the
   run stored as finished. A second signal stops it at once. The session report says what
   stopped it (`stopped_by`).
+- **Structured JSON logs.** `--log-format json`, or `TRADING_LOG_FORMAT=json` in the
+  environment, writes each log line as a JSON object with `time`, `level`, `logger` and
+  `message`. Lines about an event add `event` (such as `fill` or `risk_veto`) and the
+  event's fields, and lines from a paper session add its `run_id`. Text stays the default.
+- **Heartbeat for paper trading.** Every `paper.heartbeat_seconds` (default 300), while
+  trading and while asleep, the trader logs its status: market open or closed, bars traded,
+  equity, positions, working orders, orders sent today and broker failures in a row. With
+  `paper.heartbeat_file` set it also rewrites that file with the status as JSON, so a
+  health check can tell a working trader from a stuck one. A last beat records how the
+  session ended (`stopped`, `halted` or `failed`).
 - `TargetEvent`: the order manager publishes each change of a symbol's target position,
   and the run store records it in a new `targets` table.
 - `runs.resumed_from` links a resumed session to the one it continued. The SQLite schema is

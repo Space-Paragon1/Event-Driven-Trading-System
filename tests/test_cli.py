@@ -92,6 +92,29 @@ def test_invalid_choice_is_rejected_by_argparse() -> None:
     assert exc.value.code == EXIT_USAGE
 
 
+def test_log_format_comes_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("TRADING_LOG_FORMAT", "json")
+    assert main(["--no-db", "--bars", "40", "-v"]) == EXIT_OK
+    lines = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    bar = next(line for line in lines if line.get("event") == "market_data")
+    assert {"symbol", "timestamp", "open", "close", "volume"} <= bar.keys()
+
+    assert main(["--no-db", "--bars", "40", "-v", "--log-format", "text"]) == EXIT_OK
+    assert not capsys.readouterr().err.startswith("{")  # the option wins
+
+
+def test_an_unknown_log_format_in_the_environment_is_a_usage_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("TRADING_LOG_FORMAT", "xml")
+    with pytest.raises(SystemExit) as info:
+        main(["--no-db", "--bars", "40"])
+    assert info.value.code == EXIT_USAGE
+    assert "TRADING_LOG_FORMAT must be one of text, json" in capsys.readouterr().err
+
+
 def test_version(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
         main(["--version"])
@@ -328,6 +351,18 @@ def test_a_halted_paper_session_exits_with_a_failure(
         code = main(["paper", "--config", str(config), "--symbols", "SPY", "--warmup", "3"])
     assert code == EXIT_FAILURE
     assert "stopped by kill switch (HALTED)" in capsys.readouterr().out
+
+
+def test_paper_logs_can_be_json(
+    paper_broker: FakeBroker, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = ["paper", "--symbol", "SPY", "--dry-run", "--warmup", "3", "--iterations", "1"]
+    assert main([*args, "--no-db", "--json", "--log-format", "json"]) == EXIT_OK
+    out, err = capsys.readouterr()
+    lines = [json.loads(line) for line in err.splitlines()]  # every line is a JSON object
+    (beat,) = [line for line in lines if line.get("event") == "heartbeat"]
+    assert (beat["state"], beat["run_id"]) == ("stopped", json.loads(out)["run_id"])
+    assert {"time", "level", "logger", "message"} <= beat.keys()
 
 
 def test_paper_dry_run_prints_a_summary(

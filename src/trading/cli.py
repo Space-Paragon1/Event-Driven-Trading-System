@@ -26,6 +26,7 @@ from trading import __version__
 from trading.backtest.engine import BacktestEngine, BacktestResult
 from trading.config import DATA_FEEDS, DATA_SOURCES, TIMEFRAMES, BacktestConfig
 from trading.errors import ConfigError, TradingError
+from trading.logger.structured import LOG_FORMATS, JsonFormatter
 from trading.order_manager.manager import SIZING_MODES
 from trading.signal.registry import STRATEGIES
 
@@ -35,6 +36,7 @@ EXIT_USAGE = 2
 EXIT_INTERRUPTED = 130
 
 PROG = "trading"
+LOG_FORMAT_ENV = "TRADING_LOG_FORMAT"  # the default for --log-format
 COMMANDS = ("run", "sweep", "walk-forward", "paper", "runs")
 
 _EPILOG = f"""\
@@ -221,6 +223,9 @@ def _add_verbosity(p: argparse.ArgumentParser) -> None:
     group = p.add_mutually_exclusive_group()
     group.add_argument("-v", "--verbose", action="store_true", help="log every event")
     group.add_argument("-q", "--quiet", action="store_true", help="log warnings only")
+    p.add_argument("--log-format", choices=LOG_FORMATS,
+                   help=f"log lines as text or as JSON objects (default: ${LOG_FORMAT_ENV}, "
+                        "else text)")  # fmt: skip
 
 
 def _research_epilog(command: str) -> str:
@@ -436,14 +441,14 @@ def _progress_printer(args: argparse.Namespace) -> Callable[[int, int], None] | 
 
 
 def setup_logging(args: argparse.Namespace) -> None:
+    """Log to stderr at the level -v/-q ask for, as text or JSON (``args.log_format``)."""
     level = logging.DEBUG if args.verbose else logging.WARNING if args.quiet else logging.INFO
-    logging.basicConfig(
-        level=level,
-        format="%(asctime)s  %(message)s",
-        datefmt="%H:%M:%S",
-        stream=sys.stderr,
-        force=True,
-    )
+    handler = logging.StreamHandler(sys.stderr)
+    if getattr(args, "log_format", None) == "json":
+        handler.setFormatter(JsonFormatter())
+    else:
+        handler.setFormatter(logging.Formatter("%(asctime)s  %(message)s", datefmt="%H:%M:%S"))
+    logging.basicConfig(level=level, handlers=[handler], force=True)
     # Third-party libraries stay quiet even with -v.
     for noisy in ("matplotlib", "PIL", "yfinance", "urllib3", "peewee"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
@@ -456,6 +461,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         command = args_list.pop(0)
     parser = build_parser(command)
     args = parser.parse_args(args_list)
+    if args.log_format is None:
+        args.log_format = os.environ.get(LOG_FORMAT_ENV) or "text"
+        if args.log_format not in LOG_FORMATS:
+            parser.error(f"{LOG_FORMAT_ENV} must be one of {', '.join(LOG_FORMATS)}")
     setup_logging(args)
 
     try:

@@ -348,6 +348,8 @@ class PaperConfig:
     resume: bool = False  # continue the latest session on the same symbols
     max_orders_per_day: int | None = 200  # orders sent to the broker per trading day
     kill_switch: str | None = None  # a file whose existence halts trading
+    heartbeat_seconds: float | None = 300.0  # how often to report that the trader is alive
+    heartbeat_file: str | None = None  # rewritten with the trader's status at each heartbeat
 
     def __post_init__(self) -> None:
         _check(
@@ -373,6 +375,21 @@ class PaperConfig:
             "must be positive",
         )
         _check(self.kill_switch is None or bool(self.kill_switch), "paper.kill_switch", "is empty")
+        _check(
+            self.heartbeat_seconds is None or self.heartbeat_seconds > 0,
+            "paper.heartbeat_seconds",
+            "must be positive",
+        )
+        _check(
+            self.heartbeat_file is None or bool(self.heartbeat_file),
+            "paper.heartbeat_file",
+            "is empty",
+        )
+        _check(
+            self.heartbeat_file is None or self.heartbeat_seconds is not None,
+            "paper.heartbeat_file",
+            "needs paper.heartbeat_seconds",
+        )
 
     @property
     def bar(self) -> timedelta:
