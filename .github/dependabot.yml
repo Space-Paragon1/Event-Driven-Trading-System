@@ -6,6 +6,9 @@ updates:
     directory: "/"                # pyproject.toml
     schedule:
       interval: weekly
+    # The minimums in pyproject.toml are what users need, not the latest releases: CI
+    # installs the latest on every run anyway. Raise them only when a range excludes one.
+    versioning-strategy: increase-if-necessary
     groups:
       python:
         patterns: ["*"]
