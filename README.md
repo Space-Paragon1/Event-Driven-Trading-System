@@ -603,6 +603,44 @@ alert that still fails is logged as a warning and dropped. When a session ends, 
 waits up to 10 seconds for queued alerts to go out. A dry run sends alerts too, labelled
 `[dry run ...]`, so `trading paper --dry-run --iterations 1` tests the webhook.
 
+### Running in Docker
+
+[`compose.yaml`](compose.yaml) runs the paper trader as a service:
+
+```bash
+cp .env.example .env              # fill in your Alpaca paper keys, and a webhook if you like
+docker compose up -d --build
+docker compose logs -f trader
+docker compose ps                 # shows whether the trader is healthy
+```
+
+- **Secrets** come from `.env`. Git ignores it, and `.dockerignore` keeps it out of the
+  image, so the keys are neither in the repository, the image nor the config.
+- **Settings** come from [`config/paper.yaml`](config/paper.yaml): SPY, a 10/50
+  moving-average crossover on daily bars and a 5% stop-loss, to start from. `config/` is
+  mounted read-only; after editing it, `docker compose restart trader`.
+- **State** lives in the `data` volume at `/data`: the run store, the heartbeat file and
+  the kill switch. `paper.resume` is on, so a new container carries on the last session.
+- **Logs** are JSON lines, and Docker keeps the last 5 × 10 MB of them.
+- **Health.** Every minute Compose runs `trading health`, which reads the heartbeat file.
+  The container is unhealthy if the trader has stopped, halted or failed, or has not beaten
+  for twice `heartbeat_seconds` plus a loop. Docker only reports it; restarting an
+  unhealthy container takes a watcher such as autoheal.
+- **Restarts.** `restart: unless-stopped` brings the trader back after a crash or a reboot.
+  A halted trader exits as well, and Docker restarts it, but it refuses to start until the
+  halt clears: the kill switch file is gone, or a new trading day began for the order
+  limit. Docker keeps trying, waiting longer each time. These refusals are logged as
+  warnings and not alerted, so a halt is alerted once.
+- **Stopping.** `docker compose stop` sends SIGTERM and allows 60 seconds to wind down. To
+  halt trading but keep the container: `docker compose exec trader touch /data/KILL`. To
+  trade again, remove it with a one-off container, since a halted trader keeps restarting:
+  `docker compose run --rm --entrypoint rm trader /data/KILL`.
+
+The image alone runs any command, for example a backtest:
+`docker build -t event-driven-trading-system .` then
+`docker run --rm event-driven-trading-system --bars 500 --no-db`. Outside Docker,
+`trading health --config my.yaml` exits 0 if the trader is healthy and 1 if not.
+
 ## Configuration
 
 Settings come from built-in defaults, then an optional YAML file (`--config`), then CLI

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -130,3 +131,38 @@ class Heartbeat:
             os.replace(partial, self.path)
         except OSError as exc:
             log.warning("Could not write the heartbeat file %s: %s", self.path, exc)
+
+
+@dataclass(frozen=True)
+class Health:
+    """The verdict of :func:`check_heartbeat`."""
+
+    healthy: bool
+    message: str
+
+
+def check_heartbeat(path: Path, max_age: float, now: float | None = None) -> Health:
+    """Whether the heartbeat file at *path* shows a trader that is running and on time.
+
+    Unhealthy when the file is missing or unreadable, when its ``state`` is
+    not ``running`` (the trader stopped, halted or failed), or when it was
+    last written more than *max_age* seconds ago (the trader is stuck or
+    dead). *now* is a POSIX timestamp (default: the current time).
+    """
+    try:
+        written = path.stat().st_mtime
+        status = json.loads(path.read_text())
+    except FileNotFoundError:
+        return Health(False, f"no heartbeat file at {path}")
+    except (OSError, ValueError) as exc:
+        return Health(False, f"cannot read the heartbeat file {path}: {exc}")
+    if not isinstance(status, dict):
+        return Health(False, f"the heartbeat file {path} holds no status")
+    age = (time.time() if now is None else now) - written
+    state = status.get("state")
+    if state != "running":
+        stopped_by = status.get("stopped_by")
+        return Health(False, f"the trader is {state}" + (f" ({stopped_by})" if stopped_by else ""))
+    if age > max_age:
+        return Health(False, f"the last heartbeat was {age:.0f}s ago, over {max_age:.0f}s")
+    return Health(True, f"running; the last heartbeat was {age:.0f}s ago")

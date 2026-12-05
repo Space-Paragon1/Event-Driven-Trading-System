@@ -25,6 +25,10 @@ class MissingDependencyError(TradingError, ImportError):
         )
 
 
+class SafetyLimitError(TradingError):
+    """A safety limit, such as the kill switch, stops the paper trader from starting."""
+
+
 class BrokerError(TradingError):
     """A broker API request failed or was rejected.
 

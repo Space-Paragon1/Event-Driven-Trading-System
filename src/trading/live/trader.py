@@ -24,7 +24,7 @@ from trading.backtest.engine import (
 )
 from trading.bus.event_bus import Component, EventBus
 from trading.config import TIMEFRAME_PERIODS_PER_YEAR, BacktestConfig
-from trading.errors import BrokerError, ConfigError, TradingError
+from trading.errors import BrokerError, ConfigError, SafetyLimitError, TradingError
 from trading.events.types import CARRIED, Direction, EndOfBarEvent, FillEvent, MarketDataEvent
 from trading.live.alerts import Alerter
 from trading.live.alpaca import Account
@@ -150,7 +150,10 @@ class PaperTrader:
     broker in the traded symbols per trading day, counting those sent
     earlier that day, so a restart does not reset it; the trader refuses to
     start once the cap is reached and halts when it is reached (see
-    :class:`BrokerExecution`). A dry run sends nothing and ignores both.
+    :class:`BrokerExecution`). Refusing to start raises
+    :class:`SafetyLimitError`, logged as a warning rather than an error, so a
+    supervisor that keeps restarting a halted trader does not repeat the
+    halt's alert. A dry run sends nothing and ignores both limits.
     ``risk.max_daily_loss_pct`` only refuses new exposure for the day (see
     :class:`RiskManager`).
 
@@ -261,8 +264,7 @@ class PaperTrader:
         self.timeframe = paper.timeframe
         self.bar = paper.bar
         self.warmup_bars = paper.warmup_bars
-        default_poll = max(5.0, min(60.0, self.bar.total_seconds() / 4))
-        self.poll_seconds = paper.poll_seconds or default_poll
+        self.poll_seconds = paper.poll_interval
         self.settle = timedelta(seconds=paper.settle_seconds)
         self.dry_run = dry_run
         self.resume = paper.resume
@@ -306,6 +308,9 @@ class PaperTrader:
         with log_context(run_id=self.run_id), self._stop_signals(), self._alerting():
             try:
                 return self._run()
+            except SafetyLimitError as exc:  # not news: the limit was alerted when it halted
+                log.warning("Paper session %s not started: %s", self.run_id, exc)
+                raise
             except Exception as exc:
                 log.error(
                     "Paper session %s failed: %s",
@@ -445,12 +450,12 @@ class PaperTrader:
             raise TradingError(f"the paper account cannot trade (status {account.status})")
         engaged = self._kill_switch()
         if engaged:
-            raise TradingError(f"{engaged}; remove the file to trade")
+            raise SafetyLimitError(f"{engaged}; remove the file to trade")
         if self.max_orders_per_day is not None:
             today = day_start(trading_day(self._clock()))
             self._sent_today = len(self.broker.list_orders(self.symbols, after=today))
             if self._sent_today >= self.max_orders_per_day:
-                raise TradingError(
+                raise SafetyLimitError(
                     f"{self._sent_today} orders were sent in {self._names} today, the "
                     f"paper.max_orders_per_day limit; the trader can start again tomorrow"
                 )

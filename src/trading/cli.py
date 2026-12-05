@@ -9,6 +9,7 @@ Commands::
     trading walk-forward ...     walk-forward validation
     trading paper ...            paper trading on live Alpaca bars
     trading runs                 list stored runs and sweeps
+    trading health ...           check a paper trader's heartbeat
 """
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ EXIT_INTERRUPTED = 130
 
 PROG = "trading"
 LOG_FORMAT_ENV = "TRADING_LOG_FORMAT"  # the default for --log-format
-COMMANDS = ("run", "sweep", "walk-forward", "paper", "runs")
+COMMANDS = ("run", "sweep", "walk-forward", "paper", "runs", "health")
 
 _EPILOG = f"""\
 commands:
@@ -46,6 +47,7 @@ commands:
   {PROG} walk-forward ... tune on a window, test on the next, repeat
   {PROG} paper ...        paper-trade on live Alpaca bars
   {PROG} runs             list stored runs and sweeps
+  {PROG} health ...       check a paper trader's heartbeat (for health checks)
   ({PROG} COMMAND --help for details)
 
 examples:
@@ -72,6 +74,8 @@ def build_parser(command: str = "run") -> argparse.ArgumentParser:
         return p
     if command == "paper":
         return _paper_parser()
+    if command == "health":
+        return _health_parser()
 
     descriptions = {
         "run": "Run an event-driven backtest. Options override values from --config.",
@@ -185,6 +189,25 @@ def _paper_parser() -> argparse.ArgumentParser:
     p.set_defaults(
         source=None, bars=None, seed=None, csv_path=None, start=None, end=None, interval=None
     )
+    return p
+
+
+def _health_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog=f"{PROG} health",
+        description=(
+            "Check a paper trader's heartbeat file. Exits 0 if the trader is running and "
+            "on time, 1 if it has stopped or is stuck. Meant for container health checks."
+        ),
+    )
+    p.add_argument("--config", type=Path, metavar="PATH",
+                   help="the trader's config: where it beats, and how often")  # fmt: skip
+    p.add_argument("--file", type=Path, metavar="PATH",
+                   help="heartbeat file (default: paper.heartbeat_file)")  # fmt: skip
+    p.add_argument("--max-age", type=float, metavar="SECONDS",
+                   help="oldest healthy heartbeat (default: twice paper.heartbeat_seconds, "
+                        "plus a loop)")  # fmt: skip
+    _add_verbosity(p)
     return p
 
 
@@ -382,6 +405,23 @@ def _cmd_paper(args: argparse.Namespace) -> int:
     return EXIT_FAILURE if result.halted else EXIT_OK
 
 
+def _cmd_health(args: argparse.Namespace) -> int:
+    from trading.live.heartbeat import check_heartbeat
+
+    paper = (BacktestConfig.from_yaml(args.config) if args.config else BacktestConfig()).paper
+    path = args.file or (Path(paper.heartbeat_file) if paper.heartbeat_file else None)
+    if path is None:
+        raise ConfigError("no heartbeat file: set paper.heartbeat_file in --config, or pass --file")
+    max_age = args.max_age if args.max_age is not None else paper.heartbeat_max_age
+    if max_age is None:
+        raise ConfigError("paper.heartbeat_seconds is null, so the trader writes no heartbeat")
+    if max_age <= 0:
+        raise ConfigError(f"--max-age must be positive (got {max_age:g})")
+    health = check_heartbeat(path, max_age)
+    print(("healthy: " if health.healthy else "unhealthy: ") + health.message)
+    return EXIT_OK if health.healthy else EXIT_FAILURE
+
+
 def _cmd_runs(args: argparse.Namespace) -> int:
     from trading.persistence.sweeps import list_runs
 
@@ -479,6 +519,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_run(args)
         if command == "paper":
             return _cmd_paper(args)
+        if command == "health":
+            return _cmd_health(args)
         return _cmd_research(args, command)
     except ConfigError as exc:
         parser.print_usage(sys.stderr)

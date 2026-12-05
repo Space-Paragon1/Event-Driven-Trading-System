@@ -19,7 +19,7 @@ import pytest
 from tests.fake_broker import DAY0, FakeBroker, FakeClock, daily_bars
 from tests.webhook_server import FakeWebhook
 from trading.config import BacktestConfig
-from trading.errors import BrokerError, ConfigError, TradingError
+from trading.errors import BrokerError, ConfigError, SafetyLimitError, TradingError
 from trading.events.types import Direction, MarketDataEvent
 from trading.live.alerts import Alerter
 from trading.live.alpaca import BrokerOrder, BrokerPosition
@@ -535,7 +535,7 @@ def test_orders_sent_earlier_today_count_towards_the_limit() -> None:
     second = _trader(broker, clock, config, max_iterations=1, run_id="t2").run()
     assert len(broker.submitted) == 2
     assert second.halted is False  # the second order reached the limit, without exceeding it
-    with pytest.raises(TradingError, match="2 orders were sent in AAPL today"):
+    with pytest.raises(SafetyLimitError, match="2 orders were sent in AAPL today"):
         _trader(broker, clock, config, run_id="t3").run()
     assert broker.order_listings[-1] == datetime(2024, 1, 6, 5, tzinfo=UTC)  # since midnight
     clock.sleep(DAY)  # the next day
@@ -764,15 +764,30 @@ def test_a_session_that_fails_alerts_the_error_instead_of_its_end() -> None:
     assert (failed["data"]["event"], failed["data"]["error"]) == ("session_failed", "down")
 
 
-def test_a_trader_that_refuses_to_start_alerts_why(tmp_path: Path) -> None:
+def test_a_trader_that_cannot_start_alerts_why() -> None:
+    broker, clock = _world()
+    broker.account = dataclasses.replace(broker.account, status="ACCOUNT_CLOSED")
+    alerts, hook = _alerts()
+    with pytest.raises(TradingError):
+        _trader(broker, clock, alerts=alerts).run()
+    failed = "Paper session t1 failed: the paper account cannot trade (status ACCOUNT_CLOSED)"
+    assert _sent(hook) == [("error", failed)]
+
+
+def test_a_safety_limit_that_stops_a_start_is_a_warning_not_an_alert(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     kill = tmp_path / "KILL"
     kill.touch()
     broker, clock = _world()
     alerts, hook = _alerts()
-    with pytest.raises(TradingError):
-        _trader(broker, clock, _config(**{"paper.kill_switch": str(kill)}), alerts=alerts).run()
-    refused = f"Paper session t1 failed: kill switch {kill} is engaged; remove the file to trade"
-    assert _sent(hook) == [("error", refused)]
+    config = _config(**{"paper.kill_switch": str(kill)})
+    with pytest.raises(SafetyLimitError):  # a supervisor restarting it would repeat the alert
+        _trader(broker, clock, config, alerts=alerts).run()
+    assert hook.requests == []
+    (refused,) = [r for r in caplog.records if "not started" in r.getMessage()]
+    assert refused.levelname == "WARNING"
+    assert refused.getMessage().startswith(f"Paper session t1 not started: kill switch {kill}")
 
 
 def test_a_dry_run_labels_its_alerts() -> None:

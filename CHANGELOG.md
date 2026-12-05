@@ -55,6 +55,16 @@ All notable changes to this project are documented here. The format follows
   thread sends them, with retries, so a slow webhook never holds up trading. The URL is
   read from the environment only: it is a secret, and the config is stored with each run.
   A session that fails now also logs its error, so it reaches JSON logs and alerts.
+- **Docker.** A two-stage `Dockerfile` whose image runs as an unprivileged user and holds
+  no secrets, and a `compose.yaml` that runs the paper trader as a service. Secrets come
+  from a git-ignored `.env` (template: `.env.example`), settings from `config/paper.yaml`
+  and state from a volume. It logs JSON, has a health check, and restarts after crashes
+  and reboots. A trader that a safety limit stops from starting raises
+  `SafetyLimitError`, which is logged as a warning rather than alerted, so Docker
+  restarting a halted trader does not repeat the halt's alert.
+- `trading health`: reads a paper trader's heartbeat file and exits 0 if the trader is
+  running and on time, or 1 if it stopped, halted, failed or went quiet. The Compose
+  health check uses it.
 - `TargetEvent`: the order manager publishes each change of a symbol's target position,
   and the run store records it in a new `targets` table.
 - `runs.resumed_from` links a resumed session to the one it continued. The SQLite schema is

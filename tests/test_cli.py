@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import sqlite3
 import tomllib
 from contextlib import closing
@@ -302,6 +303,76 @@ def test_build_parser_rejects_unknown_commands() -> None:
 
     with pytest.raises(ValueError, match="unknown command"):
         build_parser("deploy")
+
+
+# --------------------------------------------------------------------------- health
+
+
+def _heartbeat(tmp_path: Path, age: float = 0.0, state: str = "running") -> Path:
+    path = tmp_path / "heartbeat.json"
+    path.write_text(json.dumps({"state": state, "stopped_by": None}))
+    written = datetime.now(UTC).timestamp() - age
+    os.utime(path, (written, written))
+    return path
+
+
+def _health_config(tmp_path: Path, path: Path, heartbeat_seconds: str = "60") -> Path:
+    config = tmp_path / "paper.yaml"
+    config.write_text(
+        f"paper:\n  heartbeat_seconds: {heartbeat_seconds}\n  heartbeat_file: {path}\n"
+        "  poll_seconds: 10\n"
+    )
+    return config
+
+
+def test_health_reads_where_and_how_often_the_trader_beats_from_its_config(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _health_config(tmp_path, _heartbeat(tmp_path, age=120))  # 2 x 60 + 10 allowed
+    assert main(["health", "--config", str(config)]) == EXIT_OK
+    assert capsys.readouterr().out.startswith("healthy: running; the last heartbeat was 1")
+
+    config = _health_config(tmp_path, _heartbeat(tmp_path, age=140))
+    assert main(["health", "--config", str(config)]) == EXIT_FAILURE
+    assert capsys.readouterr().out.startswith("unhealthy: the last heartbeat was 14")
+
+
+def test_health_options_override_the_config(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    other = tmp_path / "other"
+    other.mkdir()
+    path = _heartbeat(other, age=500)
+    config = _health_config(tmp_path, tmp_path / "missing.json")
+    args = ["health", "--config", str(config), "--file", str(path), "--max-age", "600"]
+    assert main(args) == EXIT_OK
+    assert main(["health", "--file", str(path), "--max-age", "60"]) == EXIT_FAILURE
+    assert main(["health", "--file", str(path)]) == EXIT_OK  # default: 2 x 300 + 60 = 660
+    assert main(["health", "--file", str(_heartbeat(tmp_path, state="halted"))]) == EXIT_FAILURE
+    assert "unhealthy: the trader is halted" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("args", "error"),
+    [
+        ([], "no heartbeat file: set paper.heartbeat_file in --config, or pass --file"),
+        (["--file", "hb.json", "--max-age", "0"], "--max-age must be positive (got 0)"),
+    ],
+)
+def test_health_needs_a_file_and_a_positive_age(
+    args: list[str], error: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["health", *args]) == EXIT_USAGE
+    assert error in capsys.readouterr().err
+
+
+def test_health_needs_a_heartbeat_to_check(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _health_config(tmp_path, tmp_path / "hb.json", heartbeat_seconds="null")
+    config.write_text("paper:\n  heartbeat_seconds: null\n")
+    assert main(["health", "--config", str(config), "--file", "hb.json"]) == EXIT_USAGE
+    assert "paper.heartbeat_seconds is null" in capsys.readouterr().err
 
 
 # --------------------------------------------------------------------------- paper

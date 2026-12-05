@@ -237,3 +237,20 @@ def test_paper_section_from_yaml(tmp_path: Path) -> None:
 def test_paper_typo_gets_a_suggestion() -> None:
     with pytest.raises(ConfigError, match=r"paper\.warmup.*did you mean 'warmup_bars'"):
         BacktestConfig.from_dict({"paper": {"warmup": 10}})
+
+
+@pytest.mark.parametrize(
+    ("paper", "poll", "max_age"),
+    [
+        ({}, 60.0, 660.0),  # daily bars: a minute between loops
+        ({"timeframe": "1Min"}, 15.0, 615.0),  # a quarter of a bar
+        ({"timeframe": "1Min", "poll_seconds": 2}, 2.0, 602.0),
+        ({"timeframe": "1Hour", "heartbeat_seconds": 60}, 60.0, 180.0),
+        ({"heartbeat_seconds": None}, 60.0, None),
+    ],
+)
+def test_paper_timing_follows_the_bar_and_the_heartbeat(
+    paper: dict[str, object], poll: float, max_age: float | None
+) -> None:
+    config = BacktestConfig.from_dict({"paper": paper})
+    assert (config.paper.poll_interval, config.paper.heartbeat_max_age) == (poll, max_age)

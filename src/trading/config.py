@@ -404,6 +404,22 @@ class PaperConfig:
         """Length of one bar."""
         return TIMEFRAMES[self.timeframe]
 
+    @property
+    def poll_interval(self) -> float:
+        """Seconds between loops: ``poll_seconds``, or a quarter of a bar between 5 and 60."""
+        return self.poll_seconds or max(5.0, min(60.0, self.bar.total_seconds() / 4))
+
+    @property
+    def heartbeat_max_age(self) -> float | None:
+        """How old the heartbeat file may get before the trader counts as stuck.
+
+        Twice the heartbeat interval plus a loop: a beat can wait for the loop
+        step in progress. ``None`` when the heartbeat is off.
+        """
+        if self.heartbeat_seconds is None:
+            return None
+        return 2 * self.heartbeat_seconds + self.poll_interval
+
 
 @dataclass(frozen=True)
 class BacktestConfig:

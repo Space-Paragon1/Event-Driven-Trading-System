@@ -1,0 +1,36 @@
+# Paper trading as a service. See "Running in Docker" in the README.
+#
+#   cp .env.example .env            # your Alpaca paper keys, and a webhook if you like
+#   docker compose up -d --build
+#   docker compose logs -f trader
+#
+# The trader runs config/paper.yaml. Its run store, heartbeat and kill switch
+# live in the "data" volume, under /data.
+
+services:
+  trader:
+    build: .
+    image: event-driven-trading-system
+    command: ["paper", "--config", "/config/paper.yaml"]
+    env_file: .env                  # secrets: kept out of the image and the config
+    environment:
+      TRADING_LOG_FORMAT: json      # one JSON object per log line
+    volumes:
+      - ./config:/config:ro
+      - data:/data
+    restart: unless-stopped         # after a crash or a reboot; paper.resume picks up
+    stop_grace_period: 60s          # to cancel orders and send the last alerts
+    healthcheck:
+      test: ["CMD", "trading", "health", "--config", "/config/paper.yaml"]
+      interval: 1m
+      timeout: 10s
+      start_period: 5m
+      retries: 2
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+
+volumes:
+  data:

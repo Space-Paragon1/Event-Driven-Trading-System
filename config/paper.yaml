@@ -1,0 +1,29 @@
+# Paper trading in Docker (see "Running in Docker" in the README):
+#
+#   cp .env.example .env            # then fill in your Alpaca paper keys
+#   docker compose up -d --build
+#
+# Everything not set here keeps its default from config/default.yaml. Paths
+# under /data are in the container's volume.
+
+simulation:
+  symbols: [SPY]
+
+strategy:
+  type: ma_crossover
+  fast_period: 10
+  slow_period: 50
+
+exits:
+  stop_loss_pct: 5.0              # rests at Alpaca, so it acts while the trader is down
+
+persistence:
+  db_path: /data/trading.db
+
+paper:
+  timeframe: 1Day
+  warmup_bars: 100
+  resume: true                    # a restarted container carries on where it stopped
+  kill_switch: /data/KILL         # docker compose exec trader touch /data/KILL
+  heartbeat_seconds: 300
+  heartbeat_file: /data/heartbeat.json

@@ -5,13 +5,14 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from tests.fake_broker import FakeClock
-from trading.live.heartbeat import Heartbeat, TraderStatus
+from trading.live.heartbeat import Heartbeat, TraderStatus, check_heartbeat
 
 T = datetime(2024, 1, 2, 15, 0, tzinfo=UTC)
 
@@ -133,3 +134,64 @@ def test_the_clock_drives_the_time_in_the_file(tmp_path: Path) -> None:
     clock = FakeClock(T + timedelta(hours=1, seconds=0.75))
     Heartbeat(5.0, path, clock).beat(STATUS)
     assert json.loads(path.read_text())["time"] == "2024-01-02T16:00:00+00:00"
+
+
+# --------------------------------------------------------------------------- health check
+
+
+def _beat_file(tmp_path: Path, age: float = 0.0, **status: object) -> tuple[Path, float]:
+    """A heartbeat file written *age* seconds before the returned time."""
+    path = tmp_path / "heartbeat.json"
+    path.write_text(json.dumps({**STATUS.to_dict(), **status}))
+    written = path.stat().st_mtime
+    return path, written + age
+
+
+def test_a_running_trader_that_beat_recently_is_healthy(tmp_path: Path) -> None:
+    path, now = _beat_file(tmp_path, age=42.4)
+    health = check_heartbeat(path, max_age=660, now=now)
+    assert (health.healthy, health.message) == (True, "running; the last heartbeat was 42s ago")
+
+
+def test_a_late_heartbeat_is_unhealthy(tmp_path: Path) -> None:
+    path, now = _beat_file(tmp_path, age=661)
+    health = check_heartbeat(path, max_age=660, now=now)
+    assert (health.healthy, health.message) == (
+        False,
+        "the last heartbeat was 661s ago, over 660s",
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "message"),
+    [
+        ({"state": "halted", "stopped_by": "kill switch"}, "the trader is halted (kill switch)"),
+        ({"state": "failed", "stopped_by": None}, "the trader is failed"),
+        ({"state": None}, "the trader is None"),
+    ],
+)
+def test_a_trader_that_is_not_running_is_unhealthy(
+    tmp_path: Path, status: dict[str, object], message: str
+) -> None:
+    path, now = _beat_file(tmp_path, **status)
+    health = check_heartbeat(path, max_age=660, now=now)
+    assert (health.healthy, health.message) == (False, message)
+
+
+def test_a_missing_or_unreadable_heartbeat_is_unhealthy(tmp_path: Path) -> None:
+    path = tmp_path / "heartbeat.json"
+    assert check_heartbeat(path, 660).message == f"no heartbeat file at {path}"
+    path.write_text("{not json")
+    health = check_heartbeat(path, 660)
+    assert not health.healthy
+    assert health.message.startswith(f"cannot read the heartbeat file {path}: ")
+    path.write_text("[1, 2]")
+    assert check_heartbeat(path, 660).message == f"the heartbeat file {path} holds no status"
+
+
+def test_the_age_comes_from_the_file_and_the_clock(tmp_path: Path) -> None:
+    path, _ = _beat_file(tmp_path)
+    os.utime(path, (1_000_000.0, 1_000_000.0))
+    assert check_heartbeat(path, max_age=60, now=1_000_059.0).healthy
+    assert not check_heartbeat(path, max_age=60, now=1_000_061.0).healthy
+    assert check_heartbeat(_beat_file(tmp_path)[0], max_age=60).healthy  # now by default
