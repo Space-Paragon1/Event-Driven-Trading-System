@@ -241,6 +241,13 @@ Orders fill on later bars of their symbol:
 - Commission per fill is `max(commission_min, commission_per_share × shares)`.
 - With `max_volume_pct` set, at most that share of a bar's volume fills. The rest stays
   working (`gtc`) or is cancelled (`day`).
+- An order the account cannot fund is rejected when it arrives, as a broker would. With
+  it added, positions and open orders may be worth at most `portfolio.margin_multiplier`
+  times equity: 2 by default (Reg T margin), 1 for a cash account, `null` for no check.
+  Positions are valued at their last close, the new order at its limit, stop or reference
+  price. Orders that reduce exposure always go through. The rejection is an
+  `OrderCancelledEvent` whose reason starts `rejected: insufficient buying power`. A dry
+  run checks the same way; a paper session leaves it to the broker.
 - Orders that add exposure use `order_manager.order_type`: `market`, or `limit` priced
   `limit_offset_bps` better than the last close. Orders that reduce or flip a position are
   always market orders, so exits are never missed.
@@ -732,7 +739,7 @@ order_manager: { sizing: fixed, quantity: 100, allow_short: false, order_type: m
 execution:     { slippage_bps: 1.0, commission_per_share: 0.01, max_volume_pct: null }
 risk:          { max_position: 500, max_gross_leverage: 2.0, max_drawdown_pct: 10.0 }
 exits:         { stop_loss_pct: null, take_profit_pct: null }
-portfolio:     { starting_cash: 100000.0 }
+portfolio:     { starting_cash: 100000.0, margin_multiplier: 2.0 }
 metrics:       { periods_per_year: null, risk_free_rate: 0.0 }  # null = infer from interval
 persistence:   { enabled: true, db_path: trading.db }
 paper:         { timeframe: 1Day, warmup_bars: 100, feed: iex, max_orders_per_day: 200 }
@@ -842,7 +849,8 @@ These are deliberate scope limits, not oversights:
 
 - Bars only: no tick data or order book. Fills are inferred from OHLC bars, so the order of
   events within a bar is assumed (stops before take-profits).
-- No margin model. Leverage is capped by `max_gross_leverage`, not by buying power.
+- No maintenance margin. Buying power is checked when an order arrives, but a position is
+  never liquidated when equity falls.
 - Yahoo Finance data is split/dividend-adjusted and unofficial. Use CSV for data you
   control.
 - A resumed paper session cancels and replaces the previous session's exits, leaving its

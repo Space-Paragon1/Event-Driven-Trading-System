@@ -316,6 +316,9 @@ class ExitsConfig:
 @dataclass(frozen=True)
 class PortfolioConfig:
     starting_cash: float = 100_000.0
+    # Buying power as a multiple of equity: 1 for a cash account, 2 for Reg T margin.
+    # Orders the account cannot fund are rejected. None: no check.
+    margin_multiplier: float | None = 2.0
     # Annual rates in percent, accrued on calendar days (actual/360)
     interest_rate_pct: float = 0.0  # paid on cash
     margin_rate_pct: float = 0.0  # charged on borrowed cash
@@ -323,6 +326,11 @@ class PortfolioConfig:
 
     def __post_init__(self) -> None:
         _check(self.starting_cash > 0, "portfolio.starting_cash", "must be positive")
+        _check(
+            self.margin_multiplier is None or self.margin_multiplier > 0,
+            "portfolio.margin_multiplier",
+            "must be positive",
+        )
         for name in ("interest_rate_pct", "margin_rate_pct", "borrow_rate_pct"):
             _check(getattr(self, name) >= 0, f"portfolio.{name}", "must be >= 0")
 

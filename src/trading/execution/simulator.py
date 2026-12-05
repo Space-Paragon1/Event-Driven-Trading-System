@@ -16,6 +16,7 @@ from trading.events.types import (
     MarketDataEvent,
     OrderCancelledEvent,
     OrderType,
+    PortfolioUpdateEvent,
     TimeInForce,
 )
 
@@ -73,6 +74,15 @@ class ExecutionSimulator:
     cancelled once nothing is left to reduce, which is how a stop-loss and
     take-profit pair behaves as one-cancels-other.
 
+    **Buying power.** With ``margin_multiplier`` set, an order the account
+    cannot fund is rejected when it arrives, as a broker would: once it is
+    added, the account's positions and open orders must be worth at most
+    ``margin_multiplier`` times its equity (1 for a cash account, 2 for a
+    Reg T margin account). Positions are valued at their last close (open
+    orders too, or before any bar at their own price) and the new order at
+    its limit, stop or reference price; equity is the latest portfolio
+    snapshot's. Orders that reduce exposure always go through.
+
     Orders still working when the data ends are never filled; see
     :attr:`working_orders`.
 
@@ -81,6 +91,8 @@ class ExecutionSimulator:
         commission_per_share:  Commission per share, in currency units.
         commission_min:        Minimum commission per fill.
         max_volume_pct:        Cap on fills as a percentage of bar volume (``None`` = no cap).
+        margin_multiplier:     Buying power as a multiple of equity (``None`` = no check).
+        starting_equity:       Equity until the first portfolio snapshot.
     """
 
     def __init__(
@@ -89,6 +101,8 @@ class ExecutionSimulator:
         commission_per_share: float = 0.01,
         commission_min: float = 0.0,
         max_volume_pct: float | None = None,
+        margin_multiplier: float | None = None,
+        starting_equity: float = 100_000.0,
     ) -> None:
         if slippage_bps < 0:
             raise ValueError(f"slippage_bps must be non-negative, got {slippage_bps}")
@@ -100,10 +114,15 @@ class ExecutionSimulator:
             raise ValueError(f"commission_min must be non-negative, got {commission_min}")
         if max_volume_pct is not None and not 0 < max_volume_pct <= 100:
             raise ValueError(f"max_volume_pct must be in (0, 100], got {max_volume_pct}")
+        if margin_multiplier is not None and margin_multiplier <= 0:
+            raise ValueError(f"margin_multiplier must be positive, got {margin_multiplier}")
         self.slippage_bps = slippage_bps
         self.commission_per_share = commission_per_share
         self.commission_min = commission_min
         self.max_volume_pct = max_volume_pct
+        self.margin_multiplier = margin_multiplier
+        self._equity = starting_equity
+        self._marks: dict[str, float] = {}
         self._bus: EventBus | None = None
         self._working: defaultdict[str, list[_Working]] = defaultdict(list)
         self._positions: defaultdict[str, int] = defaultdict(int)
@@ -114,6 +133,7 @@ class ExecutionSimulator:
         bus.subscribe(ApprovedOrderEvent, self._on_approved)
         bus.subscribe(CancelOrderEvent, self._on_cancel)
         bus.subscribe(MarketDataEvent, self._on_bar)
+        bus.subscribe(PortfolioUpdateEvent, self._on_portfolio_update)
 
     @property
     def working_orders(self) -> int:
@@ -129,8 +149,29 @@ class ExecutionSimulator:
 
     # ------------------------------------------------------------------ handlers
 
+    def buying_power(self) -> float | None:
+        """New exposure the account can still fund (``None`` without a margin multiplier)."""
+        if self.margin_multiplier is None:
+            return None
+        return self.margin_multiplier * self._equity - self._gross()
+
     def _on_approved(self, event: ApprovedOrderEvent) -> None:
+        reason = self._unfunded(event)
+        if reason is not None:
+            self._require_bus().publish(
+                OrderCancelledEvent(
+                    symbol=event.symbol,
+                    timestamp=event.timestamp,
+                    order_id=event.order_id,
+                    unfilled_quantity=event.quantity,
+                    reason=reason,
+                )
+            )
+            return
         self._working[event.symbol].append(_Working(event, event.quantity))
+
+    def _on_portfolio_update(self, event: PortfolioUpdateEvent) -> None:
+        self._equity = event.equity
 
     def _on_cancel(self, event: CancelOrderEvent) -> None:
         for w in self._working.get(event.symbol, ()):
@@ -139,6 +180,7 @@ class ExecutionSimulator:
                 return
 
     def _on_bar(self, bar: MarketDataEvent) -> None:
+        self._marks[bar.symbol] = bar.close  # after this bar's fills: they come from earlier
         orders = self._working.get(bar.symbol)
         if not orders:
             return
@@ -178,6 +220,39 @@ class ExecutionSimulator:
                 self._remove(w, bar.timestamp, "reduce-only: no position left to reduce")
 
     # ------------------------------------------------------------------ internals
+
+    def _projected(self, symbol: str) -> int:
+        """The position in *symbol* once its open orders that add exposure have filled."""
+        working = (w for w in self._working.get(symbol, ()) if not w.order.reduce_only)
+        return self._positions[symbol] + sum(w.remaining * w.order.direction.sign for w in working)
+
+    def _gross(self) -> float:
+        symbols = set(self._positions) | {s for s, orders in self._working.items() if orders}
+        return math.fsum(abs(self._projected(s)) * self._mark(s) for s in symbols)
+
+    def _mark(self, symbol: str) -> float:
+        """The last close, or before any bar the price of the latest order in *symbol*."""
+        if symbol in self._marks:
+            return self._marks[symbol]
+        orders = self._working.get(symbol)
+        return _order_price(orders[-1].order) if orders else 0.0
+
+    def _unfunded(self, order: ApprovedOrderEvent) -> str | None:
+        """Why the account cannot fund *order*, or ``None`` if it can."""
+        available = self.buying_power()
+        if available is None or order.reduce_only:
+            return None
+        current = self._projected(order.symbol)
+        added = abs(current + order.signed_quantity) - abs(current)
+        if added <= 0:
+            return None
+        needed = added * _order_price(order)
+        if needed <= available:
+            return None
+        return (
+            f"rejected: insufficient buying power: needs {needed:,.2f}, "
+            f"has {max(available, 0.0):,.2f}"
+        )
 
     def _fill(self, w: _Working, qty: int, price: float, bar: MarketDataEvent) -> None:
         bus = self._require_bus()
@@ -243,6 +318,11 @@ class ExecutionSimulator:
         if self._bus is None:
             raise RuntimeError("ExecutionSimulator.register() must be called before use")
         return self._bus
+
+
+def _order_price(order: ApprovedOrderEvent) -> float:
+    """What an order is expected to trade at: its limit, its stop, or the reference price."""
+    return order.limit_price or order.stop_price or order.price
 
 
 def trigger_phase(order: ApprovedOrderEvent, bar: MarketDataEvent) -> int:

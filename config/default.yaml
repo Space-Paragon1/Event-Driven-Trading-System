@@ -76,6 +76,7 @@ exits:                         # protective orders kept on every open position
 
 portfolio:
   starting_cash: 100000.0
+  margin_multiplier: 2.0       # buying power / equity: 1 cash account, 2 Reg T margin; null: off
   # Annual rates in percent, accrued on calendar days (actual/360)
   interest_rate_pct: 0.0       # paid on cash
   margin_rate_pct: 0.0         # charged on borrowed cash (a negative balance)

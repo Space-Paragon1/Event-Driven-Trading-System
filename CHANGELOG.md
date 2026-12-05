@@ -65,6 +65,15 @@ All notable changes to this project are documented here. The format follows
 - `trading health`: reads a paper trader's heartbeat file and exits 0 if the trader is
   running and on time, or 1 if it stopped, halted, failed or went quiet. The Compose
   health check uses it.
+- **Buying-power check.** The execution simulator rejects an order the account cannot
+  fund when it arrives: with it added, positions (at their last close) and open orders (at
+  their limit, stop or reference price) may be worth at most `portfolio.margin_multiplier`
+  times the latest equity. The new key defaults to 2 (Reg T margin); 1 is a cash account
+  and `null` turns the check off. Orders that reduce exposure, protective exits included,
+  always go through. A rejection is an `OrderCancelledEvent` with the reason
+  `rejected: insufficient buying power: needs …, has …`. Dry runs check too; paper
+  sessions leave it to the broker. The default backtest is unchanged: its
+  `risk.max_gross_leverage` of 2 already kept it within twice its equity.
 - **Interest on cash and short borrow fees.** `portfolio.interest_rate_pct` is paid on
   cash, `portfolio.margin_rate_pct` is charged on a negative balance and
   `portfolio.borrow_rate_pct` on the value of short positions. All are annual rates, 0 by
