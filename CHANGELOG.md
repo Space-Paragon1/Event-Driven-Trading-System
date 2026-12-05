@@ -17,6 +17,13 @@ All notable changes to this project are documented here. The format follows
   out-of-sample report chains each test window's benchmark, as it chains their equity.
   `PerformanceMetrics.benchmark_curve()` returns the benchmark's value at each bar, as
   does `BacktestResult.benchmark_curve`.
+- **Deflated Sharpe ratio for sweeps** (Bailey and López de Prado, 2014): after the best
+  run, a sweep prints the probability that its true Sharpe ratio is above zero, measured
+  against the best Sharpe ratio luck alone would reach in as many trials and allowing for
+  the skew and kurtosis of its returns. In `--json` output and the stored sweep summary
+  as `deflated_sharpe`. Reports add `skewness` and `kurtosis` of per-bar returns (JSON
+  only). `stats` gains `probabilistic_sharpe_ratio`, `expected_max_sharpe` and
+  `deflated_sharpe_ratio`; the published example (0.9004) is a test.
 - **Bootstrap confidence intervals** for the Sharpe ratio and total return:
   `--bootstrap N` (`metrics.bootstrap`) on a backtest or a walk-forward run resamples the
   per-bar returns `N` times with the stationary bootstrap (blocks of random length

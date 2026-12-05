@@ -46,8 +46,10 @@ def test_save_sweep(tmp_path: Path, config: BacktestConfig, feeds: list[MemoryFe
     assert (kind, metric) == ("grid", "sharpe_ratio")
     assert json.loads(grid_json) == grid.to_dict()
     summary = json.loads(summary_json)
+    deflated = summary.pop("deflated_sharpe")
     assert summary == {"best_params": {"strategy.fast_period": 5, "strategy.slow_period": 20},
                        "runs": 2}  # fmt: skip
+    assert set(deflated) == {"probability", "trials", "sharpe_ratio", "expected_max"}
 
     rows = _rows(db, "SELECT sweep_id, fold, phase, params_json, report_json, error "
                      "FROM sweep_results ORDER BY rowid")  # fmt: skip

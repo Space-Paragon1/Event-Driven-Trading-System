@@ -448,6 +448,12 @@ Best: --param strategy.fast_period=15 --param strategy.slow_period=60
 Beware: the best of many backtests is optimistic. Validate it with walk-forward.
 ```
 
+After the best run, a sweep prints its deflated Sharpe ratio (Bailey and López de Prado,
+2014): the probability that its true Sharpe ratio is above zero, judged against the best
+Sharpe ratio that as many trials of a strategy with no skill would be expected to reach
+by luck, and allowing for the skew and fat tails of its returns. It counts every
+combination as a trial, which errs on the strict side when combinations are similar.
+
 ### Walk-forward validation
 
 The best of many backtests flatters the strategy. Walk-forward picks the best parameters on
@@ -827,6 +833,7 @@ counts as cash), valued at each bar's close. Excess returns are over
 | Alpha | Jensen's alpha, annualised: mean excess return minus beta × the benchmark's |
 | Tracking error | Std. dev. of per-bar returns minus the benchmark's, annualised |
 | Information ratio | Mean return in excess of the benchmark's, over the tracking error |
+| Skewness / kurtosis | Of per-bar returns, kurtosis not excess (JSON only) |
 | Round trips / win rate | Trades from flat to flat (flips split into two), net of commission |
 | Profit factor | Gross profit / gross loss over round trips |
 | Exposure | Share of bars with any open position |

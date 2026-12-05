@@ -314,6 +314,8 @@ def _combine(
         beta=round(stats.beta(returns, bench), 4),
         information_ratio=round(stats.information_ratio(returns, bench, ppy), 4),
         tracking_error_pct=round(stats.tracking_error(returns, bench, ppy) * 100, 4),
+        skewness=round(stats.skewness(returns), 4),
+        kurtosis=round(stats.kurtosis(returns), 4),
     )
 
 

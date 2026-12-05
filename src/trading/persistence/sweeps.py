@@ -19,7 +19,12 @@ from trading.research.walkforward import WalkForwardResult
 def save_sweep(db_path: str, result: SweepResult, config: dict[str, Any]) -> str:
     """Store a grid sweep (one row per grid point). Returns the new ``sweep_id``."""
     best = result.best
-    summary = {"best_params": best.params if best else None, "runs": len(result.runs)}
+    deflated = result.deflated_sharpe
+    summary = {
+        "best_params": best.params if best else None,
+        "runs": len(result.runs),
+        "deflated_sharpe": deflated.to_dict() if deflated else None,
+    }
     rows = [(None, "grid", r.params, r.report, r.error) for r in result.runs]
     return _save(db_path, "grid", result.metric, config, result.grid, summary, rows)
 

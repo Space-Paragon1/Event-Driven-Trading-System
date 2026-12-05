@@ -53,6 +53,9 @@ class PerformanceReport:
     beta: float = 0.0
     information_ratio: float = 0.0
     tracking_error_pct: float = 0.0  # annualised
+    # Shape of the per-bar returns (not in the text report)
+    skewness: float = 0.0
+    kurtosis: float = 3.0  # not excess: 3 for normal returns
 
     def to_dict(self) -> dict[str, float | int | None]:
         """JSON-safe dict (non-finite values become ``None``)."""
@@ -268,6 +271,8 @@ class PerformanceMetrics:
             beta=round(stats.beta(returns, benchmark), 4),
             information_ratio=round(stats.information_ratio(returns, benchmark, ppy), 4),
             tracking_error_pct=round(stats.tracking_error(returns, benchmark, ppy) * 100, 4),
+            skewness=round(stats.skewness(returns), 4),
+            kurtosis=round(stats.kurtosis(returns), 4),
         )
 
     def _paid(self, kind: str, symbol: str | None = None) -> float:

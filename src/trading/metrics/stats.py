@@ -179,3 +179,77 @@ def _check_aligned(returns: Sequence[float], benchmark: Sequence[float]) -> None
         raise ValueError(
             f"returns and benchmark differ in length ({len(returns)} and {len(benchmark)})"
         )
+
+
+# --------------------------------------------------------------------------- shape and selection
+
+EULER_GAMMA = 0.5772156649015329
+
+
+def skewness(returns: Sequence[float]) -> float:
+    """Skewness of *returns* (third standardised moment; 0 when undefined)."""
+    m2, m3, _ = _central_moments(returns)
+    return m3 / m2**1.5 if m2 > 0 else 0.0
+
+
+def kurtosis(returns: Sequence[float]) -> float:
+    """Kurtosis of *returns*, not excess: 3 for a normal distribution, and when undefined."""
+    m2, _, m4 = _central_moments(returns)
+    return m4 / m2**2 if m2 > 0 else 3.0
+
+
+def _central_moments(values: Sequence[float]) -> tuple[float, float, float]:
+    if len(values) < 2:
+        return 0.0, 0.0, 0.0
+    mean = statistics.fmean(values)
+    n = len(values)
+    m2 = math.fsum((v - mean) ** 2 for v in values) / n
+    m3 = math.fsum((v - mean) ** 3 for v in values) / n
+    m4 = math.fsum((v - mean) ** 4 for v in values) / n
+    return m2, m3, m4
+
+
+def probabilistic_sharpe_ratio(
+    sharpe: float, n_returns: int, skew: float, kurt: float, benchmark: float = 0.0
+) -> float:
+    """Probability that the true Sharpe ratio exceeds *benchmark* (Bailey and López de Prado).
+
+    Sharpe ratios here are per period, not annualised. The estimate's standard
+    error grows with negative skew and fat tails, so the same Sharpe ratio is
+    less convincing from returns that have them. ``nan`` when undefined.
+    """
+    if n_returns < 2:
+        return math.nan
+    variance = 1.0 - skew * sharpe + (kurt - 1.0) / 4.0 * sharpe**2
+    if variance <= 0:
+        return math.nan
+    z = (sharpe - benchmark) * math.sqrt(n_returns - 1) / math.sqrt(variance)
+    return statistics.NormalDist().cdf(z)
+
+
+def expected_max_sharpe(trial_sharpes: Sequence[float]) -> float:
+    """The best Sharpe ratio that many trials of zero true skill would be expected to reach.
+
+    From the spread of the trials' Sharpe ratios (per period) and their
+    number: ``sd × ((1 − γ) Φ⁻¹(1 − 1/N) + γ Φ⁻¹(1 − 1/(N e)))``, with γ the
+    Euler-Mascheroni constant. 0 for fewer than two trials.
+    """
+    n = len(trial_sharpes)
+    if n < 2:
+        return 0.0
+    sd = statistics.stdev(trial_sharpes)
+    inv = statistics.NormalDist().inv_cdf
+    return sd * ((1 - EULER_GAMMA) * inv(1 - 1 / n) + EULER_GAMMA * inv(1 - 1 / (n * math.e)))
+
+
+def deflated_sharpe_ratio(
+    sharpe: float, n_returns: int, skew: float, kurt: float, trial_sharpes: Sequence[float]
+) -> float:
+    """Probability that the best of *trial_sharpes* has a true Sharpe ratio above zero.
+
+    The probabilistic Sharpe ratio of the selected trial, measured against
+    :func:`expected_max_sharpe` rather than zero, which corrects for picking
+    the best of many (Bailey and López de Prado, 2014). Per-period ratios.
+    """
+    benchmark = expected_max_sharpe(trial_sharpes)
+    return probabilistic_sharpe_ratio(sharpe, n_returns, skew, kurt, benchmark)

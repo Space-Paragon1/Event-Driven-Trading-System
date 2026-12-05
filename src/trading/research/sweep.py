@@ -15,6 +15,7 @@ from trading.backtest.engine import BacktestEngine, build_feeds
 from trading.config import BacktestConfig
 from trading.errors import ConfigError, DataError
 from trading.market_data.feed import MemoryFeed
+from trading.metrics import stats
 from trading.metrics.calculator import PerformanceReport
 from trading.research.grid import ParamGrid, Scalar
 
@@ -96,6 +97,31 @@ class SweepResult:
     metric: str
     grid: dict[str, list[Any]]
     runs: tuple[SweepRun, ...]
+    periods_per_year: float = 252.0  # to take the Sharpe ratios back to one bar
+
+    @property
+    def deflated_sharpe(self) -> DeflatedSharpe | None:
+        """How likely the best run's true Sharpe ratio is above zero, given how many were tried.
+
+        Every completed run counts as a trial. Similar parameter values make
+        correlated trials, fewer in effect than counted, so the correction
+        errs on the strict side.
+        """
+        best = self.best
+        if best is None or best.report is None:
+            return None
+        root = math.sqrt(self.periods_per_year)
+        trials = [r.report.sharpe_ratio / root for r in self.runs if r.report is not None]
+        report = best.report
+        sharpe = report.sharpe_ratio / root
+        return DeflatedSharpe(
+            probability=stats.deflated_sharpe_ratio(
+                sharpe, report.n_bars, report.skewness, report.kurtosis, trials
+            ),
+            trials=len(trials),
+            sharpe_ratio=report.sharpe_ratio,
+            expected_max=stats.expected_max_sharpe(trials) * root,
+        )
 
     def ranked(self) -> list[SweepRun]:
         """Runs that completed, best first (ties keep grid order)."""
@@ -116,12 +142,45 @@ class SweepResult:
 
     def to_dict(self) -> dict[str, Any]:
         best = self.best
+        deflated = self.deflated_sharpe
         return {
             "metric": self.metric,
             "grid": self.grid,
             "best": best.to_dict() if best else None,
+            "deflated_sharpe": deflated.to_dict() if deflated else None,
             "runs": [r.to_dict() for r in self.runs],
         }
+
+
+@dataclass(frozen=True)
+class DeflatedSharpe:
+    """The deflated Sharpe ratio of a sweep's best run (Bailey and López de Prado, 2014)."""
+
+    probability: float  # that the true Sharpe ratio is above zero; nan if undefined
+    trials: int
+    sharpe_ratio: float  # the best run's, annualised
+    expected_max: float  # the best Sharpe ratio luck alone would reach in as many trials
+
+    def to_dict(self) -> dict[str, float | int | None]:
+        return {
+            "probability": None if math.isnan(self.probability) else round(self.probability, 4),
+            "trials": self.trials,
+            "sharpe_ratio": self.sharpe_ratio,
+            "expected_max": round(self.expected_max, 4),
+        }
+
+    def __str__(self) -> str:
+        p = "n/a" if math.isnan(self.probability) else f"{self.probability:.2f}"
+        trials = f"{self.trials} trial{'s' if self.trials != 1 else ''}"
+        first = (
+            f"Deflated Sharpe ratio: {p}, the probability that the best run's true Sharpe ratio "
+            f"is above zero after {trials}."
+        )
+        second = (
+            f"Its Sharpe ratio is {self.sharpe_ratio:.3f}; luck alone would be expected to "
+            f"reach {self.expected_max:.3f}."
+        )
+        return f"{first}\n{second}"
 
 
 # --------------------------------------------------------------------------- execution
@@ -244,7 +303,9 @@ def run_sweep(
     params = list(grid)
     outcomes = run_tasks(base, data, [Task(p) for p in params], jobs=jobs, progress=progress)
     runs = tuple(SweepRun(p, o.report, o.error) for p, o in zip(params, outcomes, strict=True))
-    return SweepResult(metric=metric, grid=grid.to_dict(), runs=runs)
+    return SweepResult(
+        metric=metric, grid=grid.to_dict(), runs=runs, periods_per_year=config.periods_per_year
+    )
 
 
 # --------------------------------------------------------------------------- formatting

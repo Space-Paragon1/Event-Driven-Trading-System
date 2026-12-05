@@ -532,6 +532,9 @@ def _sweep_text(sweep: Any, top: int, sweep_id: str | None) -> str:
     if best is not None:
         params = " ".join(f"--param {k}={v}" for k, v in best.params.items())
         lines += ["", f"Best: {params}"]
+        deflated = sweep.deflated_sharpe
+        if deflated is not None:
+            lines += ["", str(deflated)]
         lines += ["", "Beware: the best of many backtests is optimistic. Validate it with "
                       "walk-forward."]  # fmt: skip
     return "\n".join(lines) + "\n"
