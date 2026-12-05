@@ -110,6 +110,11 @@ Backtest  AAPL | ma_crossover | synthetic data | 504 bars (2024-01-02 to 2026-01
   Max drawdown             12.77 %  (452 bars)
   Calmar ratio                          -0.318
 ----------------------------------------------
+  Alpha (ann.)                         -1.85 %
+  Beta                                   0.239
+  Information ratio                      0.194
+  Tracking error                       20.77 %
+----------------------------------------------
   Round trips                               14
   Win rate                              35.7 %
   Profit factor                          0.332
@@ -786,7 +791,10 @@ trading: error: strategy.type: unknown strategy 'rsii' (did you mean 'rsi'?) ...
 ## Metrics
 
 Metrics are computed on the per-bar equity curve, annualised with `periods_per_year`
-(inferred: 252 for daily bars, 52 for weekly, and so on).
+(inferred: 252 for daily bars, 52 for weekly, and so on). The benchmark is the buy and
+hold: equal amounts of every symbol bought at its first close (a symbol not trading yet
+counts as cash), valued at each bar's close. Excess returns are over
+`metrics.risk_free_rate`.
 
 | Metric | Definition |
 |---|---|
@@ -796,6 +804,10 @@ Metrics are computed on the per-bar equity curve, annualised with `periods_per_y
 | Sharpe / Sortino | Mean excess return over std. dev. (Sortino: downside deviation only), annualised |
 | Max drawdown | Deepest peak-to-trough fall, and the longest stretch spent below a prior peak |
 | Calmar | CAGR / max drawdown |
+| Beta | Covariance of per-bar returns with the buy-and-hold benchmark's, over its variance |
+| Alpha | Jensen's alpha, annualised: mean excess return minus beta × the benchmark's |
+| Tracking error | Std. dev. of per-bar returns minus the benchmark's, annualised |
+| Information ratio | Mean return in excess of the benchmark's, over the tracking error |
 | Round trips / win rate | Trades from flat to flat (flips split into two), net of commission |
 | Profit factor | Gross profit / gross loss over round trips |
 | Exposure | Share of bars with any open position |

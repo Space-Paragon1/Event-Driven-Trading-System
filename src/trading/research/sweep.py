@@ -24,6 +24,7 @@ LOWER_IS_BETTER = frozenset(
         "max_drawdown_pct",
         "max_drawdown_bars",
         "annual_volatility_pct",
+        "tracking_error_pct",
         "total_commission",
         "turnover",
         "risk_vetoes",

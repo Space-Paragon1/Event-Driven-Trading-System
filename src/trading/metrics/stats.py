@@ -110,3 +110,72 @@ def profit_factor(pnls: Sequence[float]) -> float:
     if gross_loss == 0.0:
         return math.inf if gross_profit > 0 else 0.0
     return gross_profit / gross_loss
+
+
+# --------------------------------------------------------------------------- against a benchmark
+# *returns* and *benchmark* are returns over the same periods, so of equal length.
+
+
+def beta(returns: Sequence[float], benchmark: Sequence[float]) -> float:
+    """How much *returns* move with *benchmark*: ``cov / var`` (0 for a flat benchmark)."""
+    _check_aligned(returns, benchmark)
+    if len(returns) < 2:
+        return 0.0
+    variance = statistics.variance(benchmark)
+    if variance == 0.0:
+        return 0.0
+    return statistics.covariance(returns, benchmark) / variance
+
+
+def alpha(
+    returns: Sequence[float],
+    benchmark: Sequence[float],
+    periods_per_year: float,
+    risk_free_rate: float = 0.0,
+) -> float:
+    """Jensen's alpha, annualised: the mean excess return that beta does not explain.
+
+    ``mean(r - rf) - beta × mean(b - rf)`` per period, times *periods_per_year*.
+    """
+    _check_aligned(returns, benchmark)
+    if len(returns) < 2:
+        return 0.0
+    rf = risk_free_rate / periods_per_year
+    excess = statistics.fmean(returns) - rf
+    market = statistics.fmean(benchmark) - rf
+    return (excess - beta(returns, benchmark) * market) * periods_per_year
+
+
+def tracking_error(
+    returns: Sequence[float], benchmark: Sequence[float], periods_per_year: float
+) -> float:
+    """Annualised standard deviation of the returns in excess of the benchmark's."""
+    active = _active(returns, benchmark)
+    if len(active) < 2:
+        return 0.0
+    return statistics.stdev(active) * math.sqrt(periods_per_year)
+
+
+def information_ratio(
+    returns: Sequence[float], benchmark: Sequence[float], periods_per_year: float
+) -> float:
+    """Annualised mean return in excess of the benchmark's, per unit of tracking error."""
+    active = _active(returns, benchmark)
+    if len(active) < 2:
+        return 0.0
+    std = statistics.stdev(active)
+    if std == 0.0:
+        return 0.0
+    return statistics.fmean(active) / std * math.sqrt(periods_per_year)
+
+
+def _active(returns: Sequence[float], benchmark: Sequence[float]) -> list[float]:
+    _check_aligned(returns, benchmark)
+    return [r - b for r, b in zip(returns, benchmark, strict=True)]
+
+
+def _check_aligned(returns: Sequence[float], benchmark: Sequence[float]) -> None:
+    if len(returns) != len(benchmark):
+        raise ValueError(
+            f"returns and benchmark differ in length ({len(returns)} and {len(benchmark)})"
+        )

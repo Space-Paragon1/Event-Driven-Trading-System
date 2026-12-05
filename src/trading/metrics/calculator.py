@@ -48,6 +48,11 @@ class PerformanceReport:
     cancelled_orders: int
     interest: float = 0.0  # net interest on cash: earned minus charged
     borrow_fees: float = 0.0  # paid on short positions (a cost, so not positive)
+    # Against the buy-and-hold benchmark, bar by bar
+    alpha_pct: float = 0.0  # Jensen's alpha, annualised
+    beta: float = 0.0
+    information_ratio: float = 0.0
+    tracking_error_pct: float = 0.0  # annualised
 
     def to_dict(self) -> dict[str, float | int | None]:
         """JSON-safe dict (non-finite values become ``None``)."""
@@ -70,6 +75,11 @@ class PerformanceReport:
             ("Sortino ratio", _fmt_ratio(self.sortino_ratio)),
             ("Max drawdown", f"{self.max_drawdown_pct:.2f} %  ({self.max_drawdown_bars} bars)"),
             ("Calmar ratio", _fmt_ratio(self.calmar_ratio)),
+            None,
+            ("Alpha (ann.)", f"{self.alpha_pct:+.2f} %"),
+            ("Beta", f"{self.beta:.3f}"),
+            ("Information ratio", _fmt_ratio(self.information_ratio)),
+            ("Tracking error", f"{self.tracking_error_pct:.2f} %"),
             None,
             ("Round trips", f"{self.total_trades}"),
             ("Win rate", f"{self.win_rate_pct:.1f} %"),
@@ -190,10 +200,34 @@ class PerformanceMetrics:
 
     # ------------------------------------------------------------------
 
+    def benchmark_curve(self) -> list[float]:
+        """The benchmark's value at the start and at each equity point, from 1.0.
+
+        The benchmark buys every symbol at its first close, in equal amounts,
+        and holds: its value is the mean over symbols of the latest close
+        divided by the first. A symbol that has no close yet counts as cash.
+        """
+        if not self.prices:
+            return [1.0] * (len(self.equity_curve) + 1)
+        series = list(self.prices.values())
+        index = [0] * len(series)  # closes seen so far, per symbol
+        curve = [1.0]
+        for timestamp, _ in self.equity_curve:
+            growth = []
+            for k, closes in enumerate(series):
+                while index[k] < len(closes) and closes[index[k]][0] <= timestamp:
+                    index[k] += 1
+                first = closes[0][1]
+                growth.append(closes[index[k] - 1][1] / first if index[k] and first else 1.0)
+            curve.append(math.fsum(growth) / len(growth))
+        return curve
+
     def report(self) -> PerformanceReport:
         equity = [self.starting_equity, *(e for _, e in self.equity_curve)]
         returns = stats.simple_returns(equity)
+        benchmark = stats.simple_returns(self.benchmark_curve())
         ppy = self.periods_per_year
+        rf = self.risk_free_rate
         dd_depth, dd_bars = stats.max_drawdown(equity)
         cagr = stats.cagr(equity, ppy)
         pnls = [t.pnl for t in self.trades]
@@ -230,6 +264,10 @@ class PerformanceMetrics:
             cancelled_orders=self._cancelled,
             interest=round(self._paid("interest"), 2),
             borrow_fees=round(self._paid("borrow_fee"), 2),
+            alpha_pct=round(stats.alpha(returns, benchmark, ppy, rf) * 100, 4),
+            beta=round(stats.beta(returns, benchmark), 4),
+            information_ratio=round(stats.information_ratio(returns, benchmark, ppy), 4),
+            tracking_error_pct=round(stats.tracking_error(returns, benchmark, ppy) * 100, 4),
         )
 
     def _paid(self, kind: str, symbol: str | None = None) -> float:
