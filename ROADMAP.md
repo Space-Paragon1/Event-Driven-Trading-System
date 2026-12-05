@@ -162,7 +162,7 @@ each release phase brings the README and changelog up to date with everything be
 - [ ] Coverage reported from CI instead of a hard-coded badge
 - [ ] Throughput benchmark (bars per second) tracked in CI
 - [ ] CONTRIBUTING, SECURITY, code of conduct, issue and pull request templates
-- [ ] Dependabot for Python dependencies and GitHub Actions
+- [x] Dependabot for Python dependencies and GitHub Actions
 - [ ] Public API documented with a deprecation policy; 1.0.0 released
 
 ## Phase 10: Live trading (after 1.0, gated)

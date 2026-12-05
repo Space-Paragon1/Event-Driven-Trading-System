@@ -17,6 +17,8 @@ All notable changes to this project are documented here. The format follows
   out-of-sample report chains each test window's benchmark, as it chains their equity.
   `PerformanceMetrics.benchmark_curve()` returns the benchmark's value at each bar, as
   does `BacktestResult.benchmark_curve`.
+- **Dependabot** opens a weekly pull request for each of the Python dependencies, the
+  GitHub Actions and the Docker base image, with updates grouped.
 - **`trading study SPEC`** runs a research study described in YAML (a base config, the
   walk-forward windows, and each strategy's overrides and grid): it walks every strategy
   forward, sweeps each over the whole period, and writes `README.md` and `equity.png`:
