@@ -355,6 +355,7 @@ def build_components(
             starting_equity=equity,
             max_position_pct=rk.max_position_pct,
             max_gross_leverage=rk.max_gross_leverage,
+            max_daily_loss_pct=rk.max_daily_loss_pct,
             market=market,
         ),
         metrics,

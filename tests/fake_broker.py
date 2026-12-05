@@ -10,7 +10,7 @@ from typing import Any
 from trading.errors import BrokerError
 from trading.events.types import MarketDataEvent
 from trading.live.alpaca import Account, BrokerOrder, BrokerPosition
-from trading.live.calendar import Session
+from trading.market_data.calendar import Session
 from trading.portfolio.position import Position
 
 NOW = datetime(2024, 1, 2, 15, 0, tzinfo=UTC)

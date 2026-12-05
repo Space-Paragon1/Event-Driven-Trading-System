@@ -20,8 +20,8 @@ from trading.config import BacktestConfig
 from trading.errors import BrokerError, ConfigError, TradingError
 from trading.events.types import Direction, MarketDataEvent
 from trading.live.alpaca import BrokerOrder, BrokerPosition
-from trading.live.calendar import Session
 from trading.live.trader import PaperResult, PaperTrader
+from trading.market_data.calendar import Session
 from trading.persistence.sqlite_writer import SQLiteWriter
 from trading.signal.base import Signal, Strategy
 
@@ -422,6 +422,98 @@ def test_off_the_main_thread_signals_are_left_alone() -> None:
     assert [r.stopped_by for r in results] == ["max iterations"]
 
 
+# --------------------------------------------------------------------------- safety limits
+
+
+def test_an_engaged_kill_switch_stops_the_trader_from_starting(tmp_path: Path) -> None:
+    kill = tmp_path / "KILL"
+    kill.write_text("  bad fills\non the open ")
+    broker, clock = _world()
+    config = _config(**{"paper.kill_switch": str(kill)})
+    with pytest.raises(TradingError, match=r"KILL is engaged \(bad fills on the open\)"):
+        _trader(broker, clock, config).run()
+    assert broker.submitted == []
+
+
+def test_the_kill_switch_halts_a_running_session(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    kill = tmp_path / "KILL"
+    broker, clock = _world()
+
+    def sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        kill.touch()
+
+    config = _config(**{"paper.kill_switch": str(kill)})
+    result = _trader(broker, clock, config, sleep=sleep, max_iterations=None).run()
+    assert clock.sleeps == [DAY]  # halted before the second step
+    assert broker.cancelled == ["b1"]  # winding down as on any stop
+    assert (result.stopped_by, result.halted) == ("kill switch", True)
+    assert "stopped by kill switch (HALTED)" in str(result)
+    assert f"Halting: kill switch {kill} is engaged" in caplog.text
+
+
+def test_a_kill_switch_that_cannot_be_read_is_still_engaged(tmp_path: Path) -> None:
+    kill = tmp_path / "KILL"
+    kill.mkdir()
+    broker, clock = _world()
+    config = _config(**{"paper.kill_switch": str(kill)})
+    with pytest.raises(TradingError, match=r"KILL is engaged; remove"):
+        _trader(broker, clock, config).run()
+
+
+def test_without_a_daily_order_limit_earlier_orders_are_not_counted() -> None:
+    broker, clock = _world()
+    config = _config().with_overrides({"paper.max_orders_per_day": None}, skip_none=False)
+    _trader(broker, clock, config).run()
+    assert broker.order_listings == []
+
+
+def test_a_dry_run_ignores_the_kill_switch(tmp_path: Path) -> None:
+    kill = tmp_path / "KILL"
+    kill.touch()
+    broker, clock = _world()
+    config = _config(**{"paper.kill_switch": str(kill)})
+    result = _trader(broker, clock, config, dry_run=True).run()
+    assert (result.halted, result.stopped_by) == (False, "max iterations")
+
+
+def test_the_daily_order_limit_halts_the_session() -> None:
+    broker, clock = _world(5.5, "AAPL", "MSFT")
+    config = _config(**{"simulation.symbols": ["AAPL", "MSFT"], "paper.max_orders_per_day": 1})
+    result = _trader(broker, clock, config, max_iterations=None).run()
+    assert [o["symbol"] for o in broker.submitted] == ["AAPL"]  # MSFT's entry was refused
+    assert (result.stopped_by, result.halted) == ("daily order limit", True)
+    assert clock.sleeps == []  # it halted at the end of its first step
+
+
+def test_a_session_counts_the_orders_sent_earlier_today() -> None:
+    broker, clock = _world(5.5, "AAPL", "MSFT")
+    aapl = _config(**{"paper.max_orders_per_day": 2})
+    _trader(broker, clock, aapl, max_iterations=1).run()  # one order in AAPL
+    both = _config(**{"simulation.symbols": ["AAPL", "MSFT"], "paper.max_orders_per_day": 2})
+    result = _trader(broker, clock, both, run_id="t2").run()
+    assert [o["symbol"] for o in broker.submitted] == ["AAPL", "AAPL"]  # MSFT's was the third
+    assert result.halted
+
+
+def test_orders_sent_earlier_today_count_towards_the_limit() -> None:
+    broker, clock = _world()
+    config = _config(**{"paper.max_orders_per_day": 2})
+    _trader(broker, clock, config, max_iterations=1).run()  # sends one order, then cancels it
+    clock.sleep(3600.0)
+    second = _trader(broker, clock, config, max_iterations=1, run_id="t2").run()
+    assert len(broker.submitted) == 2
+    assert second.halted is False  # the second order reached the limit, without exceeding it
+    with pytest.raises(TradingError, match="2 orders were sent in AAPL today"):
+        _trader(broker, clock, config, run_id="t3").run()
+    assert broker.order_listings[-1] == datetime(2024, 1, 6, 5, tzinfo=UTC)  # since midnight
+    clock.sleep(DAY)  # the next day
+    _trader(broker, clock, config, max_iterations=1, run_id="t4").run()
+    assert len(broker.submitted) == 3
+
+
 # --------------------------------------------------------------------------- market calendar
 
 
@@ -812,6 +904,7 @@ def test_result_summary() -> None:
         "run_id": "t1",
         "resumed_from": None,
         "stopped_by": "max iterations",
+        "halted": False,
         "strategy": "always_long",
         "symbols": ["AAPL"],
         "timeframe": "1Day",

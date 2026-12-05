@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import fields
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from tests.factories import Capture, approved, bar, end_of_bar
-from tests.fake_broker import NOW, FakeBroker
+from tests.fake_broker import NOW, FakeBroker, FakeClock
 from trading.backtest.engine import build_components, build_market_state
 from trading.bus.event_bus import EventBus
 from trading.config import BacktestConfig
@@ -345,6 +345,73 @@ def test_vetoed_order_is_forgotten() -> None:
     bus.publish(RiskVetoEvent(symbol="AAPL", timestamp=NOW, order_id="O1", reason="limit"))
     bus.run()
     assert execution._bases == {}
+
+
+# --------------------------------------------------------------------------- daily order limit
+
+
+def _limited(
+    limit: int, *, sent_today: int = 0, clock: FakeClock | None = None
+) -> tuple[EventBus, FakeBroker, BrokerExecution, Capture]:
+    broker = FakeBroker()
+    bus = EventBus()
+    execution = BrokerExecution(
+        broker,
+        prefix="s1",
+        clock=clock or (lambda: NOW),
+        max_orders_per_day=limit,
+        sent_today=sent_today,
+    )
+    execution.register(bus)
+    return bus, broker, execution, Capture(bus, FillEvent, OrderCancelledEvent)
+
+
+def test_entries_beyond_the_daily_limit_are_cancelled_instead_of_sent() -> None:
+    bus, broker, execution, cap = _limited(3, sent_today=1)
+    _long(bus, broker, execution)  # the second order today
+    _send(bus, _stop())
+    execution.sync()  # the third: exits always go out
+    assert execution.limit_reached is None
+    _send(bus, approved(BUY, 10, order_id="MORE"))
+    assert len(broker.submitted) == 2
+    (cancelled,) = cap[OrderCancelledEvent]
+    assert cancelled.order_id == "MORE"
+    assert cancelled.reason == "daily order limit reached: 3 orders sent today"
+    assert execution.limit_reached == cancelled.reason
+    assert execution.sent_today == 3
+
+
+def test_protective_exits_go_out_beyond_the_daily_limit() -> None:
+    bus, broker, execution, _ = _limited(1)
+    _long(bus, broker, execution)
+    _send(bus, _stop())
+    execution.sync()
+    assert execution.resting_orders() == ["X1"]
+    assert (execution.sent_today, execution.limit_reached) == (2, None)
+
+
+def test_a_crossed_exit_exits_at_market_beyond_the_daily_limit() -> None:
+    bus, broker, execution, _ = _limited(1)
+    _long(bus, broker, execution)
+    _send(bus, _stop())
+    bus.publish(bar(94.0, 1, open=97.0, low=93.0))  # through the stop before it rests
+    bus.run()
+    assert [(o["side"], o["order_type"]) for o in broker.submitted] == [
+        ("buy", "market"),
+        ("sell", "market"),
+    ]
+    assert execution.limit_reached is None
+
+
+def test_the_daily_order_count_starts_again_each_trading_day() -> None:
+    clock = FakeClock(datetime(2024, 1, 2, 20, tzinfo=UTC))  # 15:00 in New York
+    bus, broker, execution, _ = _limited(1, sent_today=1, clock=clock)
+    clock.sleep(4 * 3600.0)  # 19:00: the same day
+    assert execution.sent_today == 1
+    clock.sleep(5 * 3600.0)  # midnight in New York
+    assert execution.sent_today == 0
+    _send(bus, approved(BUY, 10))
+    assert (len(broker.submitted), execution.sent_today) == (1, 1)
 
 
 # --------------------------------------------------------------------------- protective exits

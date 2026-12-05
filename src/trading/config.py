@@ -237,6 +237,7 @@ class RiskConfig:
     max_position_pct: float | None = None  # position value, % of equity
     max_gross_leverage: float | None = 2.0  # gross exposure / equity
     max_drawdown_pct: float | None = 10.0
+    max_daily_loss_pct: float | None = None  # loss within a trading day, % of the prior close
 
     def __post_init__(self) -> None:
         _check(
@@ -257,6 +258,11 @@ class RiskConfig:
         _check(
             self.max_drawdown_pct is None or 0 < self.max_drawdown_pct <= 100,
             "risk.max_drawdown_pct",
+            "must be in (0, 100]",
+        )
+        _check(
+            self.max_daily_loss_pct is None or 0 < self.max_daily_loss_pct <= 100,
+            "risk.max_daily_loss_pct",
             "must be in (0, 100]",
         )
 
@@ -340,6 +346,8 @@ class PaperConfig:
     settle_seconds: float = 5.0
     feed: str = "iex"
     resume: bool = False  # continue the latest session on the same symbols
+    max_orders_per_day: int | None = 200  # orders sent to the broker per trading day
+    kill_switch: str | None = None  # a file whose existence halts trading
 
     def __post_init__(self) -> None:
         _check(
@@ -359,6 +367,12 @@ class PaperConfig:
             "paper.feed",
             f"must be one of {', '.join(DATA_FEEDS)} (got {self.feed!r})",
         )
+        _check(
+            self.max_orders_per_day is None or self.max_orders_per_day > 0,
+            "paper.max_orders_per_day",
+            "must be positive",
+        )
+        _check(self.kill_switch is None or bool(self.kill_switch), "paper.kill_switch", "is empty")
 
     @property
     def bar(self) -> timedelta:

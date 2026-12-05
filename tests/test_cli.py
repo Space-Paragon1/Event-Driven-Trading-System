@@ -311,6 +311,25 @@ def test_paper_command_runs_a_session(
         assert conn.execute("SELECT kind FROM runs").fetchall() == [("paper",)]
 
 
+def test_a_halted_paper_session_exits_with_a_failure(
+    paper_broker: FakeBroker, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    kill = tmp_path / "KILL"
+    config = tmp_path / "paper.yaml"
+    config.write_text(f"paper:\n  kill_switch: {kill}\npersistence:\n  enabled: false\n")
+    from trading.live import trader
+
+    class Trader(trader.PaperTrader):  # engages the kill switch instead of sleeping
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, sleep=lambda seconds: kill.touch(), **kwargs)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(trader, "PaperTrader", Trader)
+        code = main(["paper", "--config", str(config), "--symbols", "SPY", "--warmup", "3"])
+    assert code == EXIT_FAILURE
+    assert "stopped by kill switch (HALTED)" in capsys.readouterr().out
+
+
 def test_paper_dry_run_prints_a_summary(
     paper_broker: FakeBroker, capsys: pytest.CaptureFixture[str]
 ) -> None:

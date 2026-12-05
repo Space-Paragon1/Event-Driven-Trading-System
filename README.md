@@ -262,6 +262,8 @@ approved.
 2. `max_position_pct`: position value per symbol, as a percentage of equity.
 3. `max_gross_leverage`: gross exposure across all symbols, as a multiple of equity.
 4. `max_drawdown_pct`: once equity falls this far below its peak, no new exposure.
+5. `max_daily_loss_pct`: once equity falls this far below the previous trading day's
+   close, no new exposure until the next trading day (New York time). Off by default.
 
 Set any limit to `null` to disable it.
 
@@ -515,6 +517,26 @@ With no earlier session it starts a new one, so a deployed trader can always run
 `--resume`. Sessions chain through the `resumed_from` column of the `runs` table. Only one
 trader should work a given account and set of symbols at a time.
 
+### Safety limits
+
+Two limits *halt* the trader. It winds down as it does on SIGTERM, reports `halted`, and
+exits with status 1:
+
+- **Kill switch.** Set `paper.kill_switch` to a file path. While that file exists, the
+  trader refuses to start, and a running trader halts before its next step, which is at
+  most `poll_seconds` away during market hours. Write a reason into the file and it is
+  logged: `echo "bad fills on the open" > data/KILL`. Delete the file to trade again.
+- **Daily order limit.** `paper.max_orders_per_day` (default 200) caps the orders sent to
+  the broker per trading day in the traded symbols, protective orders included; an OCO
+  pair counts once. Orders sent earlier that day count too, read from the broker, so a
+  restart does not reset the count. Once the cap is reached, new entry orders are refused
+  and the trader halts, but stop-losses and take-profits are still placed. It refuses to
+  start again until the next trading day.
+
+`risk.max_daily_loss_pct` (see [Risk limits](#risk-limits)) does not halt the trader: it
+refuses new exposure for the rest of the day, and backtests apply it too. A dry run sends
+no orders, so it ignores the kill switch and the order limit.
+
 ## Configuration
 
 Settings come from built-in defaults, then an optional YAML file (`--config`), then CLI
@@ -531,7 +553,7 @@ exits:         { stop_loss_pct: null, take_profit_pct: null }
 portfolio:     { starting_cash: 100000.0 }
 metrics:       { periods_per_year: null, risk_free_rate: 0.0 }  # null = infer from interval
 persistence:   { enabled: true, db_path: trading.db }
-paper:         { timeframe: 1Day, warmup_bars: 100, poll_seconds: null, feed: iex }
+paper:         { timeframe: 1Day, warmup_bars: 100, feed: iex, max_orders_per_day: 200 }
 ```
 
 The config is validated: unknown keys, wrong types and inconsistent values are rejected

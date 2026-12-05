@@ -4,6 +4,8 @@ The broker publishes the calendar (see :meth:`AlpacaClient.get_calendar`):
 one regular session per trading day, so weekends and holidays have none
 and early-close days end early. Times are New York local; they are kept
 here in UTC.
+
+A *trading day* is a New York calendar date (see :func:`trading_day`).
 """
 
 from __future__ import annotations
@@ -15,6 +17,16 @@ from datetime import UTC, date, datetime, time
 from zoneinfo import ZoneInfo
 
 NEW_YORK = ZoneInfo("America/New_York")
+
+
+def trading_day(t: datetime) -> date:
+    """The New York date at *t*. A naive *t* is taken to be exchange time already."""
+    return t.astimezone(NEW_YORK).date() if t.tzinfo is not None else t.date()
+
+
+def day_start(day: date) -> datetime:
+    """Midnight in New York at the start of *day*, in UTC."""
+    return datetime.combine(day, time(), NEW_YORK).astimezone(UTC)
 
 
 @dataclass(frozen=True, order=True)

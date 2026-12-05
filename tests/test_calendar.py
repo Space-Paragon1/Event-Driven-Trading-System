@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, time, timedelta
 
-from trading.live.calendar import MarketCalendar, Session
+from trading.market_data.calendar import MarketCalendar, Session, day_start, trading_day
 
 H = timedelta(hours=1)
 
@@ -57,3 +57,11 @@ def test_bars_overlap_a_session_only_in_regular_hours() -> None:
     assert CALENDAR.overlaps(utc(1, 5, 5), utc(1, 6, 5))  # Friday's daily bar
     assert not CALENDAR.overlaps(utc(1, 6, 5), utc(1, 7, 5))  # Saturday's
     assert not CALENDAR.overlaps(utc(1, 4, 14), utc(1, 4, 15))  # before the calendar starts
+
+
+def test_trading_days_are_new_york_dates() -> None:
+    assert trading_day(utc(1, 3, 4, 59)) == date(2024, 1, 2)  # 23:59 in New York
+    assert trading_day(utc(7, 3, 4)) == date(2024, 7, 3)  # midnight, summer time
+    assert trading_day(datetime(2024, 1, 3, 1)) == date(2024, 1, 3)  # naive: exchange time
+    assert day_start(date(2024, 1, 2)) == utc(1, 2, 5)
+    assert day_start(date(2024, 7, 3)) == utc(7, 3, 4)

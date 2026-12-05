@@ -24,6 +24,15 @@ All notable changes to this project are documented here. The format follows
   bars on weekends and holidays are skipped. Once the market has closed and its last bar is
   in, it sleeps until a minute before the next open instead of polling all night. Adds a
   dependency on `tzdata`, for New York time where the system has no time zone database.
+- **Safety limits for paper trading.** A kill switch (`paper.kill_switch`, a file whose
+  existence stops the trader from starting and halts a running one) and a daily order limit
+  (`paper.max_orders_per_day`, default 200). The limit counts orders sent to the broker in
+  the traded symbols, including those sent earlier the same day. Once it is reached, new
+  entries are refused, protective exits still go out, and the trader halts. A halted
+  session reports `halted` and `trading paper` exits with status 1.
+- `risk.max_daily_loss_pct`: refuses new exposure once equity has fallen this far below the
+  previous trading day's close, until the next trading day. It applies to backtests and
+  paper trading alike. Off by default.
 - **Graceful shutdown.** SIGTERM (as sent by `docker stop` or `systemctl stop`) and Ctrl-C
   let the paper trader finish the step it is on, or cut its sleep short, then wind down as
   usual: open orders cancelled, protective exits left resting, the report printed and the

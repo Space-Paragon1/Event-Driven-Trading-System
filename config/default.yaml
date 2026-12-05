@@ -65,6 +65,7 @@ risk:                          # null disables a limit
   max_position_pct: null       # max position value per symbol, % of equity
   max_gross_leverage: 2.0      # max gross exposure / equity
   max_drawdown_pct: 10.0       # block new exposure beyond this drawdown from peak
+  max_daily_loss_pct: null     # ...or beyond this loss since the previous day's close
 
 exits:                         # protective orders kept on every open position
   stop_loss_pct: null          # stop this % beyond the entry price
@@ -94,3 +95,5 @@ paper:                         # trading paper (backtests ignore this section)
   settle_seconds: 5.0          # wait after a bar ends before treating it as complete
   feed: iex                    # Alpaca market data: iex (free) | sip (subscription)
   resume: false                # continue the latest session on the same symbols (--resume)
+  max_orders_per_day: 200      # halt once this many orders went to the broker in a day
+  kill_switch: null            # a file path: while that file exists, the trader halts

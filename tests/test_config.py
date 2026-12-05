@@ -73,6 +73,9 @@ def test_unknown_strategy_is_rejected_not_silently_random() -> None:
         ({"paper": {"poll_seconds": 0}}, "paper.poll_seconds"),
         ({"paper": {"settle_seconds": -1}}, "paper.settle_seconds"),
         ({"paper": {"feed": "nasdaq"}}, "paper.feed"),
+        ({"risk": {"max_daily_loss_pct": 0}}, "risk.max_daily_loss_pct"),
+        ({"paper": {"max_orders_per_day": 0}}, "paper.max_orders_per_day"),
+        ({"paper": {"kill_switch": ""}}, "paper.kill_switch"),
     ],
 )
 def test_invalid_values_report_their_location(data: dict[str, object], where: str) -> None:

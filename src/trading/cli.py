@@ -369,7 +369,7 @@ def _cmd_paper(args: argparse.Namespace) -> int:
     broker = AlpacaClient.from_env(data_feed=config.paper.feed)
     result = PaperTrader(config, broker, dry_run=args.dry_run, max_iterations=args.iterations).run()
     print(json.dumps(result.to_dict(), indent=2) if args.json else result)
-    return EXIT_OK
+    return EXIT_FAILURE if result.halted else EXIT_OK
 
 
 def _cmd_runs(args: argparse.Namespace) -> int:

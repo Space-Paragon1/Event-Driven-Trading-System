@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from datetime import date
 
 from trading.bus.event_bus import EventBus
 from trading.events.types import (
@@ -14,6 +15,7 @@ from trading.events.types import (
     PortfolioUpdateEvent,
     RiskVetoEvent,
 )
+from trading.market_data.calendar import trading_day
 from trading.market_data.state import MarketState
 from trading.portfolio.position import PositionBook
 
@@ -39,6 +41,11 @@ class RiskManager:
        It re-arms only if equity climbs back within the limit, which an open
        position can do but a flat book cannot. In practice it acts as a kill
        switch for the rest of the run.
+    5. **Daily loss.** Once equity has fallen more than ``max_daily_loss_pct``
+       below its value at the end of the previous trading day (New York
+       date, see :func:`trading_day`), new exposure is refused until the
+       first snapshot of the next trading day. On the first day the
+       reference is ``starting_equity``.
 
     Equity always comes from the latest portfolio snapshot, so no check ever
     uses the price of the bar the order will trade on.
@@ -49,6 +56,7 @@ class RiskManager:
         starting_equity:    Initial (and peak) equity.
         max_position_pct:   Maximum position value per symbol, % of equity.
         max_gross_leverage: Maximum gross exposure as a multiple of equity.
+        max_daily_loss_pct: Maximum loss within a trading day, in percent.
         market:             Shared :class:`MarketState` for marks. If omitted the
                             manager owns one.
     """
@@ -61,6 +69,7 @@ class RiskManager:
         *,
         max_position_pct: float | None = None,
         max_gross_leverage: float | None = None,
+        max_daily_loss_pct: float | None = None,
         market: MarketState | None = None,
     ) -> None:
         if max_position is not None and max_position <= 0:
@@ -71,16 +80,21 @@ class RiskManager:
             raise ValueError(f"max_position_pct must be positive, got {max_position_pct}")
         if max_gross_leverage is not None and max_gross_leverage <= 0:
             raise ValueError(f"max_gross_leverage must be positive, got {max_gross_leverage}")
+        if max_daily_loss_pct is not None and not 0.0 < max_daily_loss_pct <= 100.0:
+            raise ValueError(f"max_daily_loss_pct must be in (0, 100], got {max_daily_loss_pct}")
         self.max_position = max_position
         self.max_drawdown_pct = max_drawdown_pct
         self.max_position_pct = max_position_pct
         self.max_gross_leverage = max_gross_leverage
+        self.max_daily_loss_pct = max_daily_loss_pct
         self._owns_market = market is None
         self.market = market if market is not None else MarketState()
         self._bus: EventBus | None = None
         self._book = PositionBook()
         self._peak_equity = starting_equity
         self._equity = starting_equity
+        self._day: date | None = None  # trading day of the latest snapshot
+        self._day_start_equity = starting_equity
 
     def register(self, bus: EventBus) -> None:
         self._bus = bus
@@ -99,6 +113,12 @@ class RiskManager:
             return 0.0
         return max(0.0, (self._peak_equity - self._equity) / self._peak_equity * 100.0)
 
+    @property
+    def daily_loss_pct(self) -> float:
+        """Loss since the end of the previous trading day, in percent."""
+        start = self._day_start_equity
+        return max(0.0, (start - self._equity) / start * 100.0) if start > 0 else 0.0
+
     def gross_exposure(self, overrides: dict[str, int] | None = None) -> float:
         """Projected gross exposure, optionally with some positions replaced."""
         overrides = overrides or {}
@@ -113,6 +133,11 @@ class RiskManager:
         return self.market.last_close(symbol) or fallback
 
     def _on_portfolio_update(self, event: PortfolioUpdateEvent) -> None:
+        day = trading_day(event.timestamp)
+        if day != self._day:
+            if self._day is not None:
+                self._day_start_equity = self._equity  # the previous day's close
+            self._day = day
         self._equity = event.equity
         self._peak_equity = max(self._peak_equity, event.equity)
 
@@ -143,6 +168,8 @@ class RiskManager:
                 return f"gross leverage: {leverage:.2f}x > {self.max_gross_leverage:g}x"
         if self.max_drawdown_pct is not None and self.drawdown_pct > self.max_drawdown_pct:
             return f"drawdown breaker: {self.drawdown_pct:.2f}% > {self.max_drawdown_pct:g}%"
+        if self.max_daily_loss_pct is not None and self.daily_loss_pct > self.max_daily_loss_pct:
+            return f"daily loss: {self.daily_loss_pct:.2f}% > {self.max_daily_loss_pct:g}%"
         return None
 
     def _on_order(self, event: OrderEvent) -> None:

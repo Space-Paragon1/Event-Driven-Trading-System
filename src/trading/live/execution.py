@@ -6,7 +6,7 @@ import enum
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Protocol
 
 from trading.bus.event_bus import EventBus
@@ -23,6 +23,7 @@ from trading.events.types import (
 )
 from trading.execution.simulator import trigger_phase
 from trading.live.alpaca import BrokerOrder
+from trading.market_data.calendar import trading_day
 
 log = logging.getLogger(__name__)
 
@@ -126,12 +127,20 @@ class BrokerExecution:
     crossed they exit at market. The same happens if the broker refuses to
     rest them. :meth:`sync` puts them back once the symbol is quiet.
 
+    **Daily order limit.** Every order sent to the broker counts towards
+    ``max_orders_per_day`` for the trading day (New York date); an OCO pair
+    counts once. Once the limit is reached, new entry orders are cancelled
+    instead of sent and :attr:`limit_reached` says why, so the trader can
+    halt. Protective exits are still sent, so positions stay protected.
+
     Commission is taken as zero (Alpaca is commission-free).
 
     Args:
-        broker: Broker client.
-        prefix: Prefix for ``client_order_id`` values, unique per session.
-        clock:  Current time (UTC), used for event timestamps.
+        broker:             Broker client.
+        prefix:             Prefix for ``client_order_id`` values, unique per session.
+        clock:              Current time (UTC), used for event timestamps.
+        max_orders_per_day: Orders the broker may receive per trading day (``None``: no limit).
+        sent_today:         Orders already sent today, before this session started.
     """
 
     def __init__(
@@ -140,10 +149,16 @@ class BrokerExecution:
         *,
         prefix: str,
         clock: Callable[[], datetime] | None = None,
+        max_orders_per_day: int | None = None,
+        sent_today: int = 0,
     ) -> None:
         self.broker = broker
         self.prefix = prefix
         self._clock = clock or (lambda: datetime.now(UTC))
+        self.max_orders_per_day = max_orders_per_day
+        self.limit_reached: str | None = None  # why entries are refused, once they are
+        self._day: date = trading_day(self._clock())
+        self._sent_today = sent_today
         self._bus: EventBus | None = None
         self._orders: dict[str, _Order] = {}
         self._bases: dict[str, int] = {}
@@ -167,6 +182,12 @@ class BrokerExecution:
     def position(self, symbol: str) -> int:
         """Shares held in *symbol* according to the fills received."""
         return self._positions.get(symbol, 0)
+
+    @property
+    def sent_today(self) -> int:
+        """Orders sent to the broker so far in the current trading day."""
+        self._roll_day()
+        return self._sent_today
 
     def resting_orders(self, symbol: str | None = None) -> list[str]:
         """IDs of protective orders resting at the broker (for *symbol*, or all)."""
@@ -338,10 +359,28 @@ class BrokerExecution:
         position = self.position(rec.symbol)
         return abs(position) if position * rec.order.direction.sign < 0 else 0
 
+    def _roll_day(self) -> None:
+        today = trading_day(self._clock())
+        if today != self._day:
+            self._day, self._sent_today = today, 0
+
+    def _count_order(self) -> None:
+        """Count an order about to be sent (whether or not the broker takes it)."""
+        self._roll_day()
+        self._sent_today += 1
+
     def _submit(self, rec: _Order, quantity: int) -> None:
         order = rec.order
+        limit = self.max_orders_per_day
+        if not order.reduce_only and limit is not None and self.sent_today >= limit:
+            reason = f"daily order limit reached: {self._sent_today} orders sent today"
+            log.error("%s: order %s not sent: %s", order.symbol, order.order_id, reason)
+            self.limit_reached = self.limit_reached or reason
+            self._finish(rec, reason)
+            return
         exit_at_market = order.reduce_only  # crossed protective levels exit at market
         order_type = "market" if exit_at_market else order.order_type.value.lower()
+        self._count_order()
         try:
             placed = self.broker.submit_order(
                 symbol=order.symbol,
@@ -400,6 +439,7 @@ class BrokerExecution:
                 self._finish(rec, "reduce-only: no position left to reduce")
             return
         symbol, side, ids = first.symbol, _side(first), "/".join(r.order.order_id for r in group)
+        self._count_order()  # never refused: they protect a position
         try:
             if stop is not None and limit is not None:
                 assert stop.order.stop_price is not None

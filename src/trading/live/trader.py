@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from types import FrameType
 from typing import Any, Protocol, TypeVar
 
@@ -26,7 +27,6 @@ from trading.config import TIMEFRAME_PERIODS_PER_YEAR, BacktestConfig
 from trading.errors import BrokerError, ConfigError, TradingError
 from trading.events.types import CARRIED, Direction, EndOfBarEvent, FillEvent, MarketDataEvent
 from trading.live.alpaca import Account
-from trading.live.calendar import MarketCalendar, Session
 from trading.live.execution import Broker, BrokerExecution
 from trading.live.resume import (
     PreviousSession,
@@ -35,6 +35,7 @@ from trading.live.resume import (
     find_previous_session,
     reconcile,
 )
+from trading.market_data.calendar import MarketCalendar, Session, day_start, trading_day
 from trading.market_data.feed import MemoryFeed, merge_feeds
 from trading.market_data.state import MarketState
 from trading.metrics.calculator import PerformanceMetrics, PerformanceReport
@@ -86,13 +87,15 @@ class PaperResult:
     report: PerformanceReport | None
     positions: Mapping[str, int]
     resumed_from: str | None = None  # the session this one continued
-    stopped_by: str | None = None  # what ended it: a signal, "Ctrl-C" or "max iterations"
+    stopped_by: str | None = None  # a signal, "Ctrl-C", "max iterations" or a safety limit
+    halted: bool = False  # stopped by a safety limit: the kill switch or the daily order limit
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "run_id": self.run_id,
             "resumed_from": self.resumed_from,
             "stopped_by": self.stopped_by,
+            "halted": self.halted,
             "strategy": self.strategy,
             "symbols": list(self.symbols),
             "timeframe": self.timeframe,
@@ -108,6 +111,7 @@ class PaperResult:
         held = ", ".join(f"{s} {q:+d}" for s, q in self.positions.items() if q) or "flat"
         resumed = f", resuming {self.resumed_from}" if self.resumed_from else ""
         stopped = f"; stopped by {self.stopped_by}" if self.stopped_by else ""
+        stopped += " (HALTED)" if self.halted else ""
         head = (
             f"\nPaper session {self.run_id}: {self.strategy} on {', '.join(self.symbols)} "
             f"({self.timeframe} bars, {mode}{resumed})\n"
@@ -128,12 +132,23 @@ class PaperTrader:
     2. fetches bars that have completed since the last loop and feeds them
        through the pipeline slice by slice, exactly like a backtest;
     3. sleeps ``poll_seconds``, or until just before the next open once the
-       market has closed (see :mod:`trading.live.calendar`).
+       market has closed (see :mod:`trading.market_data.calendar`).
 
     **Stopping.** SIGTERM or SIGINT (Ctrl-C) lets the current step finish,
     or cuts a sleep short, then winds the session down as below. A second
     signal stops at once, as an unhandled Ctrl-C would. Signals are only
     handled when :meth:`run` is called from the main thread.
+
+    **Safety limits** halt the trader: it winds down as on a stop signal and
+    reports ``halted``. While the ``paper.kill_switch`` file exists it
+    refuses to start, and it halts before the next step once the file
+    appears. ``paper.max_orders_per_day`` caps the orders sent to the
+    broker in the traded symbols per trading day, counting those sent
+    earlier that day, so a restart does not reset it; the trader refuses to
+    start once the cap is reached and halts when it is reached (see
+    :class:`BrokerExecution`). A dry run sends nothing and ignores both.
+    ``risk.max_daily_loss_pct`` only refuses new exposure for the day (see
+    :class:`RiskManager`).
 
     Before trading it replays the most recent ``warmup_bars`` completed bars
     through the strategy only, so indicators start warm. Each symbol's last
@@ -235,6 +250,8 @@ class PaperTrader:
         self.settle = timedelta(seconds=paper.settle_seconds)
         self.dry_run = dry_run
         self.resume = paper.resume
+        self.max_orders_per_day = paper.max_orders_per_day
+        self.kill_switch = Path(paper.kill_switch) if paper.kill_switch else None
         self.max_iterations = max_iterations
         self._clock = clock or (lambda: datetime.now(UTC))
         self._sleep = sleep
@@ -244,6 +261,8 @@ class PaperTrader:
         self._calendar = MarketCalendar([])
         self._calendar_from: date | None = None
         self._stopped_by: str | None = None
+        self._halted = False
+        self._sent_today = 0  # orders sent to the broker today before the session started
         self._sleeping = False
 
     @property
@@ -253,6 +272,7 @@ class PaperTrader:
     def run(self) -> PaperResult:
         """Trade until ``max_iterations`` loops have run or a stop signal arrives."""
         self._stopped_by = None
+        self._halted = False
         self._sleeping = False
         with self._stop_signals():
             return self._run()
@@ -293,7 +313,13 @@ class PaperTrader:
         broker_exec = (
             None
             if self.dry_run
-            else BrokerExecution(self.broker, prefix=self.run_id, clock=self._clock)
+            else BrokerExecution(
+                self.broker,
+                prefix=self.run_id,
+                clock=self._clock,
+                max_orders_per_day=self.max_orders_per_day,
+                sent_today=self._sent_today,
+            )
         )
         execution: Component = broker_exec if broker_exec is not None else build_simulator(cfg)
         metrics = PerformanceMetrics(
@@ -360,6 +386,7 @@ class PaperTrader:
             positions={s.symbol: s.final_position for s in metrics.symbol_stats()},
             resumed_from=previous.run_id if previous else None,
             stopped_by=self._stopped_by,
+            halted=self._halted,
         )
 
     # ------------------------------------------------------------------ steps
@@ -369,6 +396,17 @@ class PaperTrader:
         account = self.broker.get_account()
         if account.status != "ACTIVE" or account.trading_blocked:
             raise TradingError(f"the paper account cannot trade (status {account.status})")
+        engaged = self._kill_switch()
+        if engaged:
+            raise TradingError(f"{engaged}; remove the file to trade")
+        if self.max_orders_per_day is not None:
+            today = day_start(trading_day(self._clock()))
+            self._sent_today = len(self.broker.list_orders(self.symbols, after=today))
+            if self._sent_today >= self.max_orders_per_day:
+                raise TradingError(
+                    f"{self._sent_today} orders were sent in {self._names} today, the "
+                    f"paper.max_orders_per_day limit; the trader can start again tomorrow"
+                )
         if self.resume:
             previous = find_previous_session(self.config.persistence.db_path, self.symbols)
             if previous is not None:
@@ -445,6 +483,10 @@ class PaperTrader:
                 iteration += 1
                 try:
                     if broker_exec is not None:
+                        engaged = self._kill_switch()
+                        if engaged:
+                            self._halt("kill switch", engaged)
+                            break
                         broker_exec.poll()
                         bus.run()
                     for timestamp, bars in self._new_slices():
@@ -453,6 +495,8 @@ class PaperTrader:
                     if broker_exec is not None:
                         broker_exec.sync()  # rest new protective orders at the broker
                         bus.run()
+                        if broker_exec.limit_reached:
+                            self._halt("daily order limit", broker_exec.limit_reached)
                     if writer is not None:
                         writer.commit()
                     failures = 0
@@ -501,6 +545,22 @@ class PaperTrader:
         return bar.timestamp + self.bar + self.settle <= now
 
     # ------------------------------------------------------------------ stopping
+
+    def _kill_switch(self) -> str | None:
+        """Why the kill switch is engaged (with the note in its file), or ``None``."""
+        path = self.kill_switch
+        if path is None or not path.exists():
+            return None
+        try:
+            note = " ".join(path.read_text(errors="replace").split())[:200]
+        except OSError:
+            note = ""
+        return f"kill switch {path} is engaged" + (f" ({note})" if note else "")
+
+    def _halt(self, name: str, reason: str) -> None:
+        log.error("Halting: %s", reason)
+        self._stopped_by = self._stopped_by or name
+        self._halted = True
 
     @contextmanager
     def _stop_signals(self) -> Iterator[None]:

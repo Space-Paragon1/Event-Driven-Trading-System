@@ -29,7 +29,7 @@ from trading.live.alpaca import (
     tick_round,
     urllib_transport,
 )
-from trading.live.calendar import Session
+from trading.market_data.calendar import Session
 
 Response = tuple[int, Any] | OSError
 

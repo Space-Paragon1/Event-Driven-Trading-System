@@ -97,8 +97,38 @@ def test_trading_resumes_after_recovery() -> None:
     assert [a.order_id for a in approved] == ["O2"]
 
 
+def test_daily_loss_limit_refuses_new_exposure_for_the_rest_of_the_day() -> None:
+    risk = RiskManager(max_drawdown_pct=None, max_daily_loss_pct=2.0, starting_equity=100_000.0)
+    approved, vetoed = _run(
+        risk,
+        snapshot(101_000.0, 0),  # day 0 closes up 1 %
+        snapshot(99_000.0, 1),  # day 1: down 1.98 % from that close
+        order(BUY, 10, order_id="O1", i=1),
+        snapshot(98_900.0, 1),  # down 2.08 %
+        order(BUY, 10, order_id="O2", i=1),
+        order(SELL, 10, order_id="O3", i=1),  # reducing is always allowed
+        snapshot(98_000.0, 2),  # day 2: down 0.91 % from day 1's close
+        order(BUY, 10, order_id="O4", i=2),
+    )
+    assert [a.order_id for a in approved] == ["O1", "O3", "O4"]
+    assert [v.reason for v in vetoed] == ["daily loss: 2.08% > 2%"]
+
+
+def test_on_the_first_day_the_daily_loss_counts_from_the_starting_equity() -> None:
+    risk = RiskManager(max_drawdown_pct=None, max_daily_loss_pct=5.0, starting_equity=100_000.0)
+    _, (veto,) = _run(risk, snapshot(94_000.0), order(BUY, 10))
+    assert risk.daily_loss_pct == pytest.approx(6.0)
+    assert veto.reason.startswith("daily loss")
+
+
 @pytest.mark.parametrize(
-    "kwargs", [{"max_position": 0}, {"max_drawdown_pct": 0.0}, {"max_drawdown_pct": 150.0}]
+    "kwargs",
+    [
+        {"max_position": 0},
+        {"max_drawdown_pct": 0.0},
+        {"max_drawdown_pct": 150.0},
+        {"max_daily_loss_pct": 0.0},
+    ],
 )
 def test_invalid_limits_raise(kwargs: dict[str, float]) -> None:
     with pytest.raises(ValueError):  # noqa: PT011

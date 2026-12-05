@@ -31,7 +31,7 @@ from trading import __version__
 from trading.config import DATA_FEEDS, TIMEFRAMES
 from trading.errors import BrokerError, ConfigError
 from trading.events.types import MarketDataEvent
-from trading.live.calendar import Session
+from trading.market_data.calendar import Session
 
 log = logging.getLogger(__name__)
 
