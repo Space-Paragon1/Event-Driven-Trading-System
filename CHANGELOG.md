@@ -24,6 +24,11 @@ All notable changes to this project are documented here. The format follows
   bars on weekends and holidays are skipped. Once the market has closed and its last bar is
   in, it sleeps until a minute before the next open instead of polling all night. Adds a
   dependency on `tzdata`, for New York time where the system has no time zone database.
+- **Graceful shutdown.** SIGTERM (as sent by `docker stop` or `systemctl stop`) and Ctrl-C
+  let the paper trader finish the step it is on, or cut its sleep short, then wind down as
+  usual: open orders cancelled, protective exits left resting, the report printed and the
+  run stored as finished. A second signal stops it at once. The session report says what
+  stopped it (`stopped_by`).
 - `TargetEvent`: the order manager publishes each change of a symbol's target position,
   and the run store records it in a new `targets` table.
 - `runs.resumed_from` links a resumed session to the one it continued. The SQLite schema is

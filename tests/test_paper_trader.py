@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import signal
 import sqlite3
-from collections.abc import Mapping
+import threading
+from collections.abc import Callable, Mapping
 from contextlib import closing
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
@@ -323,9 +325,101 @@ def test_ctrl_c_ends_the_session_cleanly(caplog: pytest.LogCaptureFixture) -> No
     broker, clock = _world()
     result = _trader(broker, clock, sleep=interrupt, max_iterations=None).run()
     assert "Interrupted; stopping" in caplog.text
+    assert result.stopped_by == "Ctrl-C"
     assert (result.bars, result.report) == (0, None)
     assert "No completed bars yet." in str(result)
     assert "positions: flat" in str(result)
+
+
+# --------------------------------------------------------------------------- stop signals
+
+
+def _signal_on_sleep(
+    clock: FakeClock, sig: signal.Signals
+) -> tuple[Callable[[float], None], list[float]]:
+    """A sleep that gets *sig* part-way through its first call, and the sleeps asked for."""
+    asked: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        asked.append(seconds)
+        if len(asked) == 1:
+            signal.raise_signal(sig)  # the handler runs before this returns
+        clock.sleep(seconds)
+
+    return sleep, asked
+
+
+def _signal_on_fetch(broker: FakeBroker, call: int, *signals: signal.Signals) -> None:
+    """Send *signals* to this process during the broker's *call*-th bar request (from 0)."""
+    fetch = broker.get_bars
+
+    def get_bars(*args: Any, **kwargs: Any) -> dict[str, list[MarketDataEvent]]:
+        if len(broker.bar_calls) == call:
+            for sig in signals:
+                signal.raise_signal(sig)
+        return fetch(*args, **kwargs)
+
+    broker.get_bars = get_bars  # type: ignore[method-assign]
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+def test_a_stop_signal_cuts_the_sleep_short_and_winds_down(
+    sig: signal.Signals, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO")
+    broker, clock = _world()
+    sleep, asked = _signal_on_sleep(clock, sig)
+    result = _trader(broker, clock, _stored(tmp_path), sleep=sleep, max_iterations=None).run()
+    assert (asked, clock.sleeps) == ([DAY], [])  # the sleep was cut short, and not resumed
+    assert broker.cancelled == ["b1"]  # the unfilled entry, as on any stop
+    assert result.stopped_by == sig.name
+    assert f"Stopping on {sig.name}" in caplog.text
+    finished = _db_rows(tmp_path / "paper.db", "SELECT finished_at IS NOT NULL FROM runs")
+    assert finished == [(1,)]
+
+
+def test_a_stop_signal_lets_the_current_step_finish() -> None:
+    broker, clock = _world()
+    broker.fill_price = 106.0
+    _signal_on_fetch(broker, 2, signal.SIGTERM)  # the second loop's request, after a day
+    result = _trader(broker, clock, max_iterations=None).run()
+    assert (result.bars, result.positions) == (1, {"AAPL": 100})  # bar 5 was still traded
+    assert clock.sleeps == [DAY]  # and then it stopped without sleeping
+    assert result.stopped_by == "SIGTERM"
+
+
+def test_a_second_signal_stops_at_once(caplog: pytest.LogCaptureFixture) -> None:
+    broker, clock = _world()
+    _signal_on_fetch(broker, 2, signal.SIGTERM, signal.SIGTERM)
+    result = _trader(broker, clock, max_iterations=None).run()
+    assert result.bars == 0  # the request was abandoned
+    assert broker.cancelled == ["b1"]  # but the session still wound down
+    assert result.stopped_by == "SIGTERM"
+    assert "SIGTERM again; stopping at once" in caplog.text
+
+
+def test_a_stop_signal_during_the_warm_up_sends_nothing() -> None:
+    broker, clock = _world()
+    _signal_on_fetch(broker, 0, signal.SIGTERM)
+    result = _trader(broker, clock, max_iterations=None).run()
+    assert broker.submitted == []  # the warm-up signal is not acted on
+    assert (result.bars, clock.sleeps, result.stopped_by) == (0, [], "SIGTERM")
+
+
+def test_signal_handlers_are_put_back() -> None:
+    before = [signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)]
+    broker, clock = _world()
+    _trader(broker, clock).run()
+    assert [signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)] == before
+
+
+def test_off_the_main_thread_signals_are_left_alone() -> None:
+    broker, clock = _world()
+    results: list[PaperResult] = []
+    thread = threading.Thread(target=lambda: results.append(_trader(broker, clock).run()))
+    thread.start()
+    thread.join()
+    assert [r.stopped_by for r in results] == ["max iterations"]
 
 
 # --------------------------------------------------------------------------- market calendar
@@ -717,6 +811,7 @@ def test_result_summary() -> None:
     assert result.to_dict() == {
         "run_id": "t1",
         "resumed_from": None,
+        "stopped_by": "max iterations",
         "strategy": "always_long",
         "symbols": ["AAPL"],
         "timeframe": "1Day",
@@ -728,5 +823,8 @@ def test_result_summary() -> None:
     }
     text = str(result)
     assert "Paper session t1: always_long on AAPL (1Day bars, Alpaca paper account)" in text
-    assert "3 new bar(s) traded after 3 warm-up bar(s); positions: AAPL +100" in text
+    assert (
+        "3 new bar(s) traded after 3 warm-up bar(s); positions: AAPL +100; "
+        "stopped by max iterations"
+    ) in text
     assert "PERFORMANCE REPORT" in text

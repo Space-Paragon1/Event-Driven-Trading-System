@@ -127,7 +127,7 @@ each release phase brings the README and changelog up to date with everything be
       bar and while the trader is down
 - [x] Restart-safe: resumes from broker positions and orders without duplicating orders
 - [x] Market calendar: waits for the open and skips holidays and early closes
-- [ ] Graceful shutdown on SIGTERM
+- [x] Graceful shutdown on SIGTERM
 - [ ] Safety limits: maximum daily loss, maximum orders per day, kill switch
 - [ ] Structured JSON logs and a heartbeat
 - [ ] Alerts on errors and fills through a webhook

@@ -458,9 +458,13 @@ A session runs in four steps:
    pre- and post-market bars and anything after an early close are skipped, as are
    weekends and holidays. Once the market has closed and its last bar is in, the trader
    sleeps until a minute before the next open.
-4. **Stop.** On Ctrl-C, or after `--iterations` loops, it cancels its open orders and prints
-   the session report. Positions are left as they are, and so are their stop-losses and
-   take-profits resting at the broker, which keep protecting them while the trader is down.
+4. **Stop.** On SIGTERM or Ctrl-C, the trader finishes the step it is on, or wakes from
+   its sleep, and stops; a second signal stops it at once. It also stops after
+   `--iterations` loops. It then cancels its open orders and prints the session report,
+   including what stopped it. Positions are left as they are, and so are their stop-losses
+   and take-profits resting at the broker, which keep protecting them while the trader is
+   down. `docker stop` and `systemctl stop` send SIGTERM, so give the trader a stop timeout
+   of 30 seconds or more: resuming a session can take that long to cancel orders.
 
 How orders reach the broker:
 

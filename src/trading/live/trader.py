@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import logging
 import math
+import signal
+import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from types import FrameType
 from typing import Any, Protocol, TypeVar
 
 from trading.backtest.engine import (
@@ -45,6 +49,7 @@ log = logging.getLogger(__name__)
 MAX_CONSECUTIVE_ERRORS = 5
 OPEN_LEAD = timedelta(minutes=1)  # wake this long before the open, to queue orders for it
 CALENDAR_AHEAD = timedelta(days=30)  # how far ahead to fetch the market calendar
+STOP_SIGNALS = ("SIGTERM", "SIGINT")  # stop gracefully: finish the current step, then wind down
 
 _C = TypeVar("_C")
 
@@ -81,11 +86,13 @@ class PaperResult:
     report: PerformanceReport | None
     positions: Mapping[str, int]
     resumed_from: str | None = None  # the session this one continued
+    stopped_by: str | None = None  # what ended it: a signal, "Ctrl-C" or "max iterations"
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "run_id": self.run_id,
             "resumed_from": self.resumed_from,
+            "stopped_by": self.stopped_by,
             "strategy": self.strategy,
             "symbols": list(self.symbols),
             "timeframe": self.timeframe,
@@ -100,11 +107,12 @@ class PaperResult:
         mode = "dry run (simulated fills)" if self.dry_run else "Alpaca paper account"
         held = ", ".join(f"{s} {q:+d}" for s, q in self.positions.items() if q) or "flat"
         resumed = f", resuming {self.resumed_from}" if self.resumed_from else ""
+        stopped = f"; stopped by {self.stopped_by}" if self.stopped_by else ""
         head = (
             f"\nPaper session {self.run_id}: {self.strategy} on {', '.join(self.symbols)} "
             f"({self.timeframe} bars, {mode}{resumed})\n"
             f"  {self.bars} new bar(s) traded after {self.warmup_bars} warm-up bar(s); "
-            f"positions: {held}\n"
+            f"positions: {held}{stopped}\n"
         )
         return head + (str(self.report) if self.report else "  No completed bars yet.\n")
 
@@ -119,7 +127,13 @@ class PaperTrader:
     1. polls the broker for fills and cancellations of working orders;
     2. fetches bars that have completed since the last loop and feeds them
        through the pipeline slice by slice, exactly like a backtest;
-    3. sleeps ``poll_seconds``.
+    3. sleeps ``poll_seconds``, or until just before the next open once the
+       market has closed (see :mod:`trading.live.calendar`).
+
+    **Stopping.** SIGTERM or SIGINT (Ctrl-C) lets the current step finish,
+    or cuts a sleep short, then winds the session down as below. A second
+    signal stops at once, as an unhandled Ctrl-C would. Signals are only
+    handled when :meth:`run` is called from the main thread.
 
     Before trading it replays the most recent ``warmup_bars`` completed bars
     through the strategy only, so indicators start warm. Each symbol's last
@@ -130,9 +144,9 @@ class PaperTrader:
     The strategy trades a virtual account of ``portfolio.starting_cash``
     inside the paper account. To keep the two in step, a new session refuses
     to start while the paper account holds positions or open orders in the
-    traded symbols. On exit (``max_iterations`` reached, Ctrl-C or an error)
-    it cancels its open orders but leaves protective exits resting at the
-    broker, because positions are left as they are.
+    traded symbols. On exit (``max_iterations`` reached, a stop signal or an
+    error) it cancels its open orders but leaves protective exits resting at
+    the broker, because positions are left as they are.
 
     **Resuming** (``resume``, ``paper.resume``) continues the latest session
     stored for the same symbols instead (see :mod:`trading.live.resume`):
@@ -229,13 +243,21 @@ class PaperTrader:
         self._last: datetime | None = None
         self._calendar = MarketCalendar([])
         self._calendar_from: date | None = None
+        self._stopped_by: str | None = None
+        self._sleeping = False
 
     @property
     def symbols(self) -> tuple[str, ...]:
         return self.config.simulation.symbols
 
     def run(self) -> PaperResult:
-        """Trade until ``max_iterations`` loops have run or the user presses Ctrl-C."""
+        """Trade until ``max_iterations`` loops have run or a stop signal arrives."""
+        self._stopped_by = None
+        self._sleeping = False
+        with self._stop_signals():
+            return self._run()
+
+    def _run(self) -> PaperResult:
         cfg = self.config
         previous: PreviousSession | None = None
         if not self.dry_run:
@@ -307,7 +329,8 @@ class PaperTrader:
         try:
             if resumed is not None:
                 _take_over(bus, resumed, components, at=carried.last_bar or self._clock())
-            carried.replay(bus, after=previous.seen_until if previous else None)
+            if self._stopped_by is None:  # no new orders if told to stop during the warm-up
+                carried.replay(bus, after=previous.seen_until if previous else None)
             if writer is not None:
                 writer.commit()  # what the next session resumes from
             traded = self._loop(bus, broker_exec, writer)
@@ -336,6 +359,7 @@ class PaperTrader:
             report=report,
             positions={s.symbol: s.final_position for s in metrics.symbol_stats()},
             resumed_from=previous.run_id if previous else None,
+            stopped_by=self._stopped_by,
         )
 
     # ------------------------------------------------------------------ steps
@@ -414,7 +438,10 @@ class PaperTrader:
         failures = 0
         iteration = 0
         try:
-            while self.max_iterations is None or iteration < self.max_iterations:
+            while self._stopped_by is None:
+                if self.max_iterations is not None and iteration >= self.max_iterations:
+                    self._stopped_by = "max iterations"
+                    break
                 iteration += 1
                 try:
                     if broker_exec is not None:
@@ -434,10 +461,15 @@ class PaperTrader:
                     log.warning("Broker request failed (%d in a row): %s", failures, exc)
                     if failures >= MAX_CONSECUTIVE_ERRORS:
                         raise
-                if self.max_iterations is None or iteration < self.max_iterations:
-                    self._sleep(self._pause())
+                if self._stopped_by is None and (
+                    self.max_iterations is None or iteration < self.max_iterations
+                ):
+                    self._rest(self._pause())
         except KeyboardInterrupt:
+            self._stopped_by = self._stopped_by or "Ctrl-C"
             log.info("Interrupted; stopping")
+        if self._stopped_by in STOP_SIGNALS:
+            log.info("Stopping on %s", self._stopped_by)
         return traded
 
     def _new_slices(self) -> list[tuple[datetime, list[MarketDataEvent]]]:
@@ -467,6 +499,52 @@ class PaperTrader:
 
     def _complete(self, bar: MarketDataEvent, now: datetime) -> bool:
         return bar.timestamp + self.bar + self.settle <= now
+
+    # ------------------------------------------------------------------ stopping
+
+    @contextmanager
+    def _stop_signals(self) -> Iterator[None]:
+        """Handle the stop signals for the duration, then put the old handlers back."""
+        if threading.current_thread() is not threading.main_thread():
+            yield  # only the main thread may handle signals
+            return
+        signals = [getattr(signal, name) for name in STOP_SIGNALS]
+        previous = {sig: signal.getsignal(sig) for sig in signals}
+        for sig in signals:
+            signal.signal(sig, self._on_signal)
+        try:
+            yield
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler if handler is not None else signal.SIG_DFL)
+
+    def _on_signal(self, signum: int, frame: FrameType | None) -> None:
+        name = signal.Signals(signum).name
+        if self._stopped_by in STOP_SIGNALS:
+            log.warning("%s again; stopping at once", name)
+            raise KeyboardInterrupt
+        self._stopped_by = name
+        log.warning(
+            "%s received; stopping after the current step (repeat it to stop at once)", name
+        )
+        if self._sleeping:
+            raise _Wakeup
+
+    def _rest(self, seconds: float) -> None:
+        """Sleep for *seconds*, unless told to stop; a stop signal cuts it short.
+
+        The handler raises :class:`_Wakeup` only for the first signal and only
+        while ``_sleeping``, which is true only inside the ``try``.
+        """
+        try:
+            self._sleeping = True
+            if self._stopped_by is None:
+                self._sleep(seconds)
+            self._sleeping = False
+        except _Wakeup:
+            pass
+        finally:
+            self._sleeping = False
 
     # ------------------------------------------------------------------ market calendar
 
@@ -540,6 +618,10 @@ def _take_over(
     if resumed.targets:
         _find(components, OrderManager).resume(resumed.targets, at)
         bus.run()
+
+
+class _Wakeup(Exception):
+    """Raised by the signal handler to cut a sleep short."""
 
 
 def _duration(seconds: float) -> str:
