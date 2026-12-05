@@ -119,7 +119,9 @@ def test_pages_get_their_generated_content() -> None:
     page = SimpleNamespace(file=SimpleNamespace(src_uri="guide.md"))
     out = hooks.on_page_markdown("# Guide\n\n<!-- readme -->\n", page=page)
     assert out.startswith("# Guide\n\nA causal, event-driven backtesting")
-    assert "](images/backtest.png)" in out
+    assert "](deployment.md)" in out  # README links into docs/ stay on the site
+    assert "](research/README.md)" in out
+    assert "](https://raw.githubusercontent.com/" in out  # absolute links are left alone
     assert "<!-- readme -->" not in out
     config = SimpleNamespace(file=SimpleNamespace(src_uri="configuration.md"))
     out = hooks.on_page_markdown("[d](../config/x.yaml)\n<!-- config-reference -->", page=config)
