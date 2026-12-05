@@ -54,6 +54,9 @@ CREATE TABLE IF NOT EXISTS fills (
     run_id TEXT NOT NULL, fill_id TEXT, order_id TEXT, symbol TEXT, timestamp TEXT,
     direction TEXT, quantity INTEGER, fill_price REAL, commission REAL
 );
+CREATE TABLE IF NOT EXISTS cash_flows (
+    run_id TEXT NOT NULL, timestamp TEXT, kind TEXT, symbol TEXT, amount REAL
+);
 CREATE TABLE IF NOT EXISTS portfolio_updates (
     run_id TEXT NOT NULL, timestamp TEXT, cash REAL, equity REAL,
     realized_pnl REAL, unrealized_pnl REAL, gross_exposure REAL, net_exposure REAL
@@ -89,6 +92,7 @@ CREATE INDEX IF NOT EXISTS idx_approved_orders_run ON approved_orders(run_id);
 CREATE INDEX IF NOT EXISTS idx_risk_vetos_run ON risk_vetos(run_id);
 CREATE INDEX IF NOT EXISTS idx_cancellations_run ON cancellations(run_id);
 CREATE INDEX IF NOT EXISTS idx_fills_run ON fills(run_id);
+CREATE INDEX IF NOT EXISTS idx_cash_flows_run ON cash_flows(run_id);
 CREATE INDEX IF NOT EXISTS idx_portfolio_updates_run ON portfolio_updates(run_id);
 CREATE INDEX IF NOT EXISTS idx_positions_run ON positions(run_id);
 CREATE INDEX IF NOT EXISTS idx_targets_run ON targets(run_id);

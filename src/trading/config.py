@@ -316,9 +316,15 @@ class ExitsConfig:
 @dataclass(frozen=True)
 class PortfolioConfig:
     starting_cash: float = 100_000.0
+    # Annual rates in percent, accrued on calendar days (actual/360)
+    interest_rate_pct: float = 0.0  # paid on cash
+    margin_rate_pct: float = 0.0  # charged on borrowed cash
+    borrow_rate_pct: float = 0.0  # charged on the value of short positions
 
     def __post_init__(self) -> None:
         _check(self.starting_cash > 0, "portfolio.starting_cash", "must be positive")
+        for name in ("interest_rate_pct", "margin_rate_pct", "borrow_rate_pct"):
+            _check(getattr(self, name) >= 0, f"portfolio.{name}", "must be >= 0")
 
 
 @dataclass(frozen=True)

@@ -5,7 +5,8 @@ so a restarted trader cannot read its state from the broker alone: the cash
 is virtual. It rebuilds the state from two sources:
 
 - the run store, for where the previous session started (its virtual cash
-  and any positions it carried over itself), the targets its order manager
+  and any positions it carried over itself), the interest and borrow fees
+  it accrued, the targets its order manager
   was working towards and the stop-loss levels it placed;
 - the broker, for every share the previous session's orders traded,
   including fills the store never saw (the trader crashed, or a resting
@@ -62,6 +63,7 @@ class PreviousSession:
     run_id: str
     started_at: datetime
     starting_cash: float
+    cash_flows: float  # interest and borrow fees it paid or received
     carried: tuple[tuple[str, int, float], ...]  # (symbol, signed shares, price) it carried over
     protective: frozenset[str]  # IDs of its protective (reduce-only) orders
     targets: Mapping[str, tuple[int, datetime]]  # live target per symbol, and when it was set
@@ -195,6 +197,9 @@ def _load(
             (run_id,),
         )
     }
+    (cash_flows,) = conn.execute(
+        "SELECT TOTAL(amount) FROM cash_flows WHERE run_id = ?", (run_id,)
+    ).fetchone()
     (seen,) = conn.execute(
         "SELECT MAX(t) FROM (SELECT MAX(timestamp) AS t FROM portfolio_updates WHERE run_id = ? "
         "UNION ALL SELECT MAX(timestamp) FROM signals WHERE run_id = ?)",
@@ -204,6 +209,7 @@ def _load(
         run_id=run_id,
         started_at=started_at,
         starting_cash=float(portfolio["starting_cash"]),
+        cash_flows=float(cash_flows),
         carried=carried,
         protective=protective,
         targets=targets,
@@ -219,7 +225,7 @@ def _rebuild(
     broker: SessionBroker, previous: PreviousSession, symbols: Sequence[str], bar: timedelta
 ) -> ResumedState:
     positions: dict[str, Position] = {}
-    cash = previous.starting_cash
+    cash = previous.starting_cash + previous.cash_flows
     for symbol, quantity, price in previous.carried:
         positions.setdefault(symbol, Position()).apply(quantity, price)
         cash -= quantity * price

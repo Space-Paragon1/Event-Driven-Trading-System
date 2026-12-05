@@ -197,6 +197,23 @@ class FillEvent(Event):
         return self.order_id == CARRIED
 
 
+CASH_FLOW_KINDS = ("interest", "borrow_fee")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CashFlowEvent(Event):
+    """Interest or a borrow fee, paid into or out of the account's cash.
+
+    The portfolio publishes them when a bar closes, for the time since the
+    previous bar: ``interest`` on the cash balance (earned on cash, charged
+    on a negative balance) and a ``borrow_fee`` for each short position.
+    """
+
+    kind: str  # one of CASH_FLOW_KINDS
+    amount: float  # into the account: positive; out of it: negative
+    symbol: str | None = None  # the short position a borrow fee is for
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TargetEvent(Event):
     """The order manager's target position for *symbol* was set or ended.

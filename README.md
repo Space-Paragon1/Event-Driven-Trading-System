@@ -276,6 +276,25 @@ approved.
 
 Set any limit to `null` to disable it.
 
+### Interest and borrow fees
+
+Three annual rates in the `portfolio` section, all 0 by default, are paid or charged
+whenever a bar closes, for the calendar time since the previous one (actual/360, the way
+Alpaca charges margin interest and borrow fees):
+
+```yaml
+portfolio:
+  interest_rate_pct: 4.0     # paid on cash
+  margin_rate_pct: 7.0       # charged on borrowed cash, a negative balance
+  borrow_rate_pct: 0.3       # charged on the value of short positions
+```
+
+They accrue on what was held at the previous close: the cash, and each short position's
+value at that close, so a Friday close accrues three days by Monday's. Each payment is a
+`CashFlowEvent`, stored in the `cash_flows` table. The report shows the totals as
+`Interest` (net of margin interest) and `Borrow fees`. A borrow fee also counts against
+the short trade that held the position, and against its symbol's net P&L.
+
 ## Strategies
 
 | Key | Kind | Logic |
@@ -755,8 +774,9 @@ Each run writes to SQLite (`--db PATH`, `--no-db` to disable). The `runs` table 
 config and final report as JSON, and its `kind` column says whether the run was a
 `backtest`, a `paper` session or a `dry-run`; a resumed paper session names the one it
 continued in `resumed_from`. Every other event table is keyed by `run_id`, including
-`targets`, which records the order manager's target position for each symbol, and
-`warmup_bars`, the bars a paper session warmed up on. A backtest
+`targets`, which records the order manager's target position for each symbol,
+`cash_flows`, the interest and borrow fees paid, and `warmup_bars`, the bars a paper
+session warmed up on. A backtest
 is a single transaction, so a crash leaves nothing behind; a paper session commits as it
 goes. Sweeps and walk-forward runs go to the `sweeps` and `sweep_results` tables.
 
@@ -822,8 +842,7 @@ These are deliberate scope limits, not oversights:
 
 - Bars only: no tick data or order book. Fills are inferred from OHLC bars, so the order of
   events within a bar is assumed (stops before take-profits).
-- No margin model, borrow fees or interest on cash. Leverage is capped by
-  `max_gross_leverage`, not by buying power.
+- No margin model. Leverage is capped by `max_gross_leverage`, not by buying power.
 - Yahoo Finance data is split/dividend-adjusted and unofficial. Use CSV for data you
   control.
 - A resumed paper session cancels and replaces the previous session's exits, leaving its

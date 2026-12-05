@@ -9,6 +9,7 @@ from datetime import datetime
 
 from trading.bus.event_bus import EventBus
 from trading.events.types import (
+    CashFlowEvent,
     FillEvent,
     MarketDataEvent,
     OrderCancelledEvent,
@@ -45,6 +46,8 @@ class PerformanceReport:
     turnover: float  # traded notional / average equity
     risk_vetoes: int
     cancelled_orders: int
+    interest: float = 0.0  # net interest on cash: earned minus charged
+    borrow_fees: float = 0.0  # paid on short positions (a cost, so not positive)
 
     def to_dict(self) -> dict[str, float | int | None]:
         """JSON-safe dict (non-finite values become ``None``)."""
@@ -74,6 +77,8 @@ class PerformanceReport:
             ("Avg trade P&L", f"${self.avg_trade_pnl:,.2f}"),
             ("Fills", f"{self.total_fills}"),
             ("Commission", f"${self.total_commission:,.2f}"),
+            *([("Interest", f"${self.interest:,.2f}")] if self.interest else []),
+            *([("Borrow fees", f"${-self.borrow_fees:,.2f}")] if self.borrow_fees else []),
             ("Exposure", f"{self.exposure_pct:.1f} %"),
             ("Turnover", f"{self.turnover:.2f}x"),
             ("Risk vetoes", f"{self.risk_vetoes}"),
@@ -100,9 +105,10 @@ class SymbolStats:
     realized_pnl: float  # before commissions
     unrealized_pnl: float
     commission: float
-    net_pnl: float  # realized + unrealized - commission
+    net_pnl: float  # realized + unrealized - commission + borrow fees
     final_position: int
     buy_hold_return_pct: float
+    borrow_fees: float = 0.0  # paid on short positions (not positive)
 
     def to_dict(self) -> dict[str, float | int | str]:
         return asdict(self)
@@ -141,10 +147,12 @@ class PerformanceMetrics:
         self._bars_exposed = 0
         self._vetoes = 0
         self._cancelled = 0
+        self.cash_flows: list[CashFlowEvent] = []
 
     def register(self, bus: EventBus) -> None:
         bus.subscribe(MarketDataEvent, self._on_market_data)
         bus.subscribe(FillEvent, self._on_fill)
+        bus.subscribe(CashFlowEvent, self._on_cash_flow)
         bus.subscribe(PortfolioUpdateEvent, self._on_portfolio_update)
         bus.subscribe(RiskVetoEvent, self._on_veto)
         bus.subscribe(OrderCancelledEvent, self._on_cancelled)
@@ -163,7 +171,12 @@ class PerformanceMetrics:
             self.fills.append(event)
         self._trades.on_fill(event)
 
+    def _on_cash_flow(self, event: CashFlowEvent) -> None:
+        self.cash_flows.append(event)
+        self._trades.on_cash_flow(event)
+
     def _on_portfolio_update(self, event: PortfolioUpdateEvent) -> None:
+        self._trades.on_close()
         self.equity_curve.append((event.timestamp, event.equity))
         self.last_update = event
         if not event.is_flat:
@@ -215,6 +228,15 @@ class PerformanceMetrics:
             turnover=round(notional / mean_equity, 4) if mean_equity > 0 else 0.0,
             risk_vetoes=self._vetoes,
             cancelled_orders=self._cancelled,
+            interest=round(self._paid("interest"), 2),
+            borrow_fees=round(self._paid("borrow_fee"), 2),
+        )
+
+    def _paid(self, kind: str, symbol: str | None = None) -> float:
+        return math.fsum(
+            c.amount
+            for c in self.cash_flows
+            if c.kind == kind and (symbol is None or c.symbol == symbol)
         )
 
     def symbol_stats(self) -> tuple[SymbolStats, ...]:
@@ -228,6 +250,7 @@ class PerformanceMetrics:
             realized = snap.realized_pnl if snap else 0.0
             unrealized = snap.unrealized_pnl if snap else 0.0
             commission = math.fsum(f.commission for f in fills)
+            borrow = self._paid("borrow_fee", symbol)
             wins = sum(1 for t in trades if t.pnl > 0)
             out.append(
                 SymbolStats(
@@ -238,9 +261,10 @@ class PerformanceMetrics:
                     realized_pnl=round(realized, 2),
                     unrealized_pnl=round(unrealized, 2),
                     commission=round(commission, 2),
-                    net_pnl=round(realized + unrealized - commission, 2),
+                    net_pnl=round(realized + unrealized - commission + borrow, 2),
                     final_position=snap.quantity if snap else 0,
                     buy_hold_return_pct=round(stats.total_return([c for _, c in px]) * 100, 4),
+                    borrow_fees=round(borrow, 2),
                 )
             )
         return tuple(out)

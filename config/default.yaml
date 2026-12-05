@@ -76,6 +76,10 @@ exits:                         # protective orders kept on every open position
 
 portfolio:
   starting_cash: 100000.0
+  # Annual rates in percent, accrued on calendar days (actual/360)
+  interest_rate_pct: 0.0       # paid on cash
+  margin_rate_pct: 0.0         # charged on borrowed cash (a negative balance)
+  borrow_rate_pct: 0.0         # charged on the value of short positions
 
 metrics:
   periods_per_year: null       # null = infer (252 for daily, 52 weekly, ...)

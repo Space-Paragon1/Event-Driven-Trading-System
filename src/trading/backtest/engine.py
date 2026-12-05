@@ -34,7 +34,7 @@ from trading.metrics.trades import Trade
 from trading.order_manager.exits import ExitManager
 from trading.order_manager.manager import OrderManager
 from trading.persistence.sqlite_writer import SQLiteWriter
-from trading.portfolio.tracker import PortfolioTracker
+from trading.portfolio.tracker import Financing, PortfolioTracker
 from trading.risk.manager import RiskManager
 from trading.signal.base import AnyStrategy
 from trading.signal.registry import build_strategy
@@ -317,11 +317,12 @@ def build_components(
     """
     cash = cfg.portfolio.starting_cash
     equity = cash if starting_equity is None else starting_equity
-    om, ex, rk = cfg.order_manager, cfg.exits, cfg.risk
+    om, ex, rk, pf = cfg.order_manager, cfg.exits, cfg.risk, cfg.portfolio
+    financing = Financing(pf.interest_rate_pct, pf.margin_rate_pct, pf.borrow_rate_pct)
     components: list[Component] = [
         market,
         execution,
-        PortfolioTracker(starting_cash=cash),
+        PortfolioTracker(starting_cash=cash, financing=financing),
         strategy,
         OrderManager(
             om.quantity,

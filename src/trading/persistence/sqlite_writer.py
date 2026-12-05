@@ -11,6 +11,7 @@ from typing import Any
 from trading.bus.event_bus import EventBus
 from trading.events.types import (
     ApprovedOrderEvent,
+    CashFlowEvent,
     FillEvent,
     MarketDataEvent,
     OrderCancelledEvent,
@@ -139,6 +140,7 @@ class SQLiteWriter:
         bus.subscribe(RiskVetoEvent, self._on_risk_veto)
         bus.subscribe(OrderCancelledEvent, self._on_cancelled)
         bus.subscribe(FillEvent, self._on_fill)
+        bus.subscribe(CashFlowEvent, self._on_cash_flow)
         bus.subscribe(PortfolioUpdateEvent, self._on_portfolio_update)
         bus.subscribe(TargetEvent, self._on_target)
 
@@ -206,6 +208,9 @@ class SQLiteWriter:
             e.fill_price,
             e.commission,
         )
+
+    def _on_cash_flow(self, e: CashFlowEvent) -> None:
+        self._insert("cash_flows", e.timestamp.isoformat(), e.kind, e.symbol, e.amount)
 
     def _on_portfolio_update(self, e: PortfolioUpdateEvent) -> None:
         ts = e.timestamp.isoformat()

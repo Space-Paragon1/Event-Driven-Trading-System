@@ -65,6 +65,15 @@ All notable changes to this project are documented here. The format follows
 - `trading health`: reads a paper trader's heartbeat file and exits 0 if the trader is
   running and on time, or 1 if it stopped, halted, failed or went quiet. The Compose
   health check uses it.
+- **Interest on cash and short borrow fees.** `portfolio.interest_rate_pct` is paid on
+  cash, `portfolio.margin_rate_pct` is charged on a negative balance and
+  `portfolio.borrow_rate_pct` on the value of short positions. All are annual rates, 0 by
+  default, accrued at each bar's close on calendar time (actual/360) from the balances
+  held at the close before. Each payment is a new `CashFlowEvent`, stored in a new
+  `cash_flows` table and logged at DEBUG. The report adds `interest` and `borrow_fees`.
+  Borrow fees also count against the short trade that held the position, even when a fill
+  has covered it since, and against the symbol's net P&L. A resumed paper session keeps the
+  interest and fees of the one before.
 - **`trading compare`**: a daily report on how a paper session differs from a backtest of
   its config over the same bars. The backtest warms up on the session's own warm-up bars
   and starts in its position. The report compares fill prices (in basis points, worse is

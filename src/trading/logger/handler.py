@@ -20,6 +20,7 @@ from typing import Any
 from trading.bus.event_bus import EventBus
 from trading.events.types import (
     ApprovedOrderEvent,
+    CashFlowEvent,
     Direction,
     Event,
     FillEvent,
@@ -50,6 +51,7 @@ class EventLogger:
         bus.subscribe(RiskVetoEvent, self._on_risk_veto)
         bus.subscribe(OrderCancelledEvent, self._on_cancelled)
         bus.subscribe(FillEvent, self._on_fill)
+        bus.subscribe(CashFlowEvent, self._on_cash_flow)
         bus.subscribe(PortfolioUpdateEvent, self._on_portfolio_update)
 
     # ------------------------------------------------------------------
@@ -92,6 +94,12 @@ class EventLogger:
         _log(
             logging.INFO, e, "[Fill]       %s %s  %s %s %d @ %.4f  comm=%.2f",
             e.symbol, _ts(e), e.order_id, e.direction.name, e.quantity, e.fill_price, e.commission,
+        )  # fmt: skip
+
+    def _on_cash_flow(self, e: CashFlowEvent) -> None:
+        _log(
+            logging.DEBUG, e, "[CashFlow]   %s %s  %s %.2f",
+            e.symbol or "-", _ts(e), e.kind, e.amount,
         )  # fmt: skip
 
     def _on_portfolio_update(self, e: PortfolioUpdateEvent) -> None:

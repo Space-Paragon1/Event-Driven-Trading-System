@@ -1012,6 +1012,20 @@ def test_a_stop_out_during_the_session_is_not_undone_by_resuming(tmp_path: Path)
     assert result.positions == {"AAPL": 0}
 
 
+def test_a_resumed_session_keeps_the_interest_its_predecessor_earned(tmp_path: Path) -> None:
+    broker, clock = _world()
+    broker.fill_on_submit = 100.0
+    config = _stored(tmp_path, **{"portfolio.interest_rate_pct": 36.0})
+    _trader(broker, clock, config, max_iterations=3).run()
+    db = tmp_path / "paper.db"
+    earned = sum(a for (a,) in _db_rows(db, "SELECT amount FROM cash_flows WHERE run_id = 't1'"))
+    assert earned > 0
+
+    _resume(broker, clock, config)
+    ((stored,),) = _db_rows(db, "SELECT config_json FROM runs WHERE run_id = 't2'")
+    assert json.loads(stored)["portfolio"]["starting_cash"] == pytest.approx(100_000 + earned)
+
+
 def test_a_stored_run_without_its_cash_cannot_be_resumed(tmp_path: Path) -> None:
     broker, clock = _world()
     config = _stored(tmp_path)
