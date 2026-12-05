@@ -295,6 +295,9 @@ def build_simulator(cfg: BacktestConfig) -> ExecutionSimulator:
         commission_per_share=ex.commission_per_share,
         commission_min=ex.commission_min,
         max_volume_pct=ex.max_volume_pct,
+        spread_bps=ex.spread_bps,
+        impact=ex.impact,
+        volume_window=ex.volume_window,
         margin_multiplier=cfg.portfolio.margin_multiplier,
         starting_equity=cfg.portfolio.starting_cash,
     )

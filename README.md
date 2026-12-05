@@ -236,8 +236,21 @@ Orders fill on later bars of their symbol:
 | `LIMIT` | at the open if it is already at or through the limit, else at the limit if the bar's range reaches it |
 | `STOP` | at the open if it gapped through the stop, else at the stop if the bar's range reaches it |
 
-- Market and stop fills pay `slippage_bps` against you, never past the bar's high or low.
-  Limit fills never trade worse than the limit.
+- Market and stop fills pay slippage against you, never past the bar's high or low.
+  Limit fills never trade worse than the limit. Slippage is the sum of three parts, the
+  last two off by default:
+
+  | Key | Cost, as a share of the price |
+  |---|---|
+  | `slippage_bps` | a fixed number of basis points (1) |
+  | `spread_bps` | half the quoted bid-ask spread |
+  | `impact` | `impact × σ × √(shares / ADV)`, the square-root law of market impact |
+
+  σ is the standard deviation of the symbol's log returns from close to close and ADV its
+  average volume per bar, both over the `volume_window` (20) bars before the fill bar,
+  never the bar being traded. A coefficient near 1 is the usual estimate, so a trade of
+  1 % of a day's volume in a stock moving 2 % a day costs about 0.2 %. Impact grows with
+  size: four times the shares cost twice as much per share.
 - Commission per fill is `max(commission_min, commission_per_share × shares)`.
 - With `max_volume_pct` set, at most that share of a bar's volume fills. The rest stays
   working (`gtc`) or is cancelled (`day`).
@@ -646,8 +659,8 @@ waits up to 10 seconds for queued alerts to go out. A dry run sends alerts too, 
 compares the two, day by day. The backtest warms up on the same bars and starts in the same
 position, so where the two differ, the difference comes from trading on a real account:
 
-- **prices**: Alpaca's fills against the simulator's (the next bar's open, plus
-  `execution.slippage_bps`), in basis points, where positive means paper did worse;
+- **prices**: Alpaca's fills against the simulator's (the next bar's open, plus the
+  configured slippage), in basis points, where positive means paper did worse;
 - **fills on one side only, or for another quantity**: orders that filled late, partly or
   never, and stops that triggered on one side only;
 - **commissions**, which the simulator charges and Alpaca does not;
@@ -736,7 +749,7 @@ comments.
 simulation:    { symbols: [AAPL], data_source: synthetic, n_bars: 252, seed: 42 }
 strategy:      { type: ma_crossover, fast_period: 5, slow_period: 20 }
 order_manager: { sizing: fixed, quantity: 100, allow_short: false, order_type: market }
-execution:     { slippage_bps: 1.0, commission_per_share: 0.01, max_volume_pct: null }
+execution:     { slippage_bps: 1.0, spread_bps: 0.0, impact: 0.0, commission_per_share: 0.01 }
 risk:          { max_position: 500, max_gross_leverage: 2.0, max_drawdown_pct: 10.0 }
 exits:         { stop_loss_pct: null, take_profit_pct: null }
 portfolio:     { starting_cash: 100000.0, margin_multiplier: 2.0 }

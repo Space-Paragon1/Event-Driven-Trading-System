@@ -141,7 +141,7 @@ each release phase brings the README and changelog up to date with everything be
 - [x] Exchange calendar for synthetic data: holidays and early closes
 - [x] Short borrow fees and interest on cash
 - [x] Buying-power check: orders the account cannot fund are rejected
-- [ ] Spread- and volume-based slippage model alongside fixed basis points
+- [x] Spread- and volume-based slippage model alongside fixed basis points
 - [ ] Local cache of downloaded bars with checksums, so research reruns offline
 
 ## Phase 8: Research evidence (0.5.0)

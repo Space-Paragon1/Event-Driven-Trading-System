@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import math
-from collections import defaultdict
+import statistics
+from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import pairwise
 
 from trading.bus.event_bus import EventBus
 from trading.events.types import (
@@ -58,10 +60,19 @@ class ExecutionSimulator:
     range touches both a protective stop and a take-profit, the stop is
     assumed to have traded first, the conservative reading of an OHLC bar.
 
-    **Costs.** Market and stop fills pay ``slippage_bps`` against the trader
-    (never past the bar's high or low); limit fills never trade worse than
-    the limit. Commission is ``max(commission_min, commission_per_share * qty)``
-    per fill.
+    **Costs.** Market and stop fills pay slippage against the trader (never
+    past the bar's high or low); limit fills never trade worse than the
+    limit. Slippage, as a fraction of the price, is the sum of
+
+    * ``slippage_bps``, a fixed cost;
+    * half of ``spread_bps``, the quoted spread crossed to trade;
+    * ``impact × σ × sqrt(shares / ADV)``, the square-root market-impact
+      law, where σ is the standard deviation of the symbol's log returns
+      from close to close and ADV its average volume per bar, both over the
+      ``volume_window`` bars before the fill bar (so never the bar being
+      traded). With fewer than three earlier bars, or no volume, it is 0.
+
+    Commission is ``max(commission_min, commission_per_share * qty)`` per fill.
 
     **Volume.** With ``max_volume_pct`` set, at most that share of each bar's
     volume fills per symbol. The rest stays working (``GTC``) or is
@@ -87,7 +98,10 @@ class ExecutionSimulator:
     :attr:`working_orders`.
 
     Args:
-        slippage_bps:          Adverse slippage in basis points (1 bp = 0.01 %).
+        slippage_bps:          Fixed adverse slippage in basis points (1 bp = 0.01 %).
+        spread_bps:            Quoted bid-ask spread in basis points; fills pay half.
+        impact:                Square-root impact coefficient (0 = no impact).
+        volume_window:         Earlier bars that σ and ADV are measured over.
         commission_per_share:  Commission per share, in currency units.
         commission_min:        Minimum commission per fill.
         max_volume_pct:        Cap on fills as a percentage of bar volume (``None`` = no cap).
@@ -102,6 +116,9 @@ class ExecutionSimulator:
         commission_min: float = 0.0,
         max_volume_pct: float | None = None,
         margin_multiplier: float | None = None,
+        spread_bps: float = 0.0,
+        impact: float = 0.0,
+        volume_window: int = 20,
         starting_equity: float = 100_000.0,
     ) -> None:
         if slippage_bps < 0:
@@ -114,15 +131,28 @@ class ExecutionSimulator:
             raise ValueError(f"commission_min must be non-negative, got {commission_min}")
         if max_volume_pct is not None and not 0 < max_volume_pct <= 100:
             raise ValueError(f"max_volume_pct must be in (0, 100], got {max_volume_pct}")
+        if spread_bps < 0:
+            raise ValueError(f"spread_bps must be non-negative, got {spread_bps}")
+        if impact < 0:
+            raise ValueError(f"impact must be non-negative, got {impact}")
+        if volume_window < 2:
+            raise ValueError(f"volume_window must be at least 2, got {volume_window}")
         if margin_multiplier is not None and margin_multiplier <= 0:
             raise ValueError(f"margin_multiplier must be positive, got {margin_multiplier}")
         self.slippage_bps = slippage_bps
         self.commission_per_share = commission_per_share
         self.commission_min = commission_min
         self.max_volume_pct = max_volume_pct
+        self.spread_bps = spread_bps
+        self.impact = impact
+        self.volume_window = volume_window
         self.margin_multiplier = margin_multiplier
         self._equity = starting_equity
         self._marks: dict[str, float] = {}
+        # (close, volume) of each symbol's latest bars, the fill bar excluded
+        self._history: defaultdict[str, deque[tuple[float, int]]] = defaultdict(
+            lambda: deque(maxlen=volume_window + 1)
+        )
         self._bus: EventBus | None = None
         self._working: defaultdict[str, list[_Working]] = defaultdict(list)
         self._positions: defaultdict[str, int] = defaultdict(int)
@@ -140,9 +170,16 @@ class ExecutionSimulator:
         """Approved orders not yet completely filled or cancelled."""
         return sum(len(orders) for orders in self._working.values())
 
-    def fill_price(self, direction: Direction, open_price: float) -> float:
-        """Execution price for a market order against *open_price*."""
-        return round(open_price * self._slip(direction), 4)
+    def fill_price(
+        self, direction: Direction, open_price: float, symbol: str = "", quantity: int = 0
+    ) -> float:
+        """Execution price for a market order of *quantity* shares against *open_price*."""
+        return round(open_price * self._slip(direction, symbol, quantity), 4)
+
+    def slippage(self, symbol: str, quantity: int) -> float:
+        """Adverse slippage for *quantity* shares of *symbol* now, as a fraction of the price."""
+        fixed = (self.slippage_bps + self.spread_bps / 2) / 10_000.0
+        return fixed + self.impact * self._sigma_root_participation(symbol, quantity)
 
     def commission(self, quantity: int) -> float:
         return round(max(self.commission_min, quantity * self.commission_per_share), 4)
@@ -180,10 +217,13 @@ class ExecutionSimulator:
                 return
 
     def _on_bar(self, bar: MarketDataEvent) -> None:
-        self._marks[bar.symbol] = bar.close  # after this bar's fills: they come from earlier
+        self._marks[bar.symbol] = bar.close  # orders that arrive after this bar are valued at it
         orders = self._working.get(bar.symbol)
-        if not orders:
-            return
+        if orders:
+            self._execute(bar, orders)
+        self._history[bar.symbol].append((bar.close, bar.volume))  # after: costs use earlier bars
+
+    def _execute(self, bar: MarketDataEvent, orders: list[_Working]) -> None:
 
         capacity = (
             math.inf
@@ -211,7 +251,7 @@ class ExecutionSimulator:
             if qty <= 0:
                 continue  # volume exhausted for this bar
             capacity -= qty
-            self._fill(w, qty, self._price(w.order, bar, phase), bar)
+            self._fill(w, qty, self._price(w.order, bar, phase, qty), bar)
 
         for w in list(self._working.get(bar.symbol, ())):
             if w.order.time_in_force is TimeInForce.DAY:
@@ -293,24 +333,37 @@ class ExecutionSimulator:
         pos = self._positions[order.symbol]
         return abs(pos) if pos * order.direction.sign < 0 else 0
 
-    def _slip(self, direction: Direction) -> float:
-        slip = self.slippage_bps / 10_000.0
+    def _sigma_root_participation(self, symbol: str, quantity: int) -> float:
+        """``σ × sqrt(quantity / ADV)`` from the bars before this one, or 0 without them."""
+        history = self._history.get(symbol)
+        if not self.impact or not history or len(history) < 3:  # impact 0: no returns needed
+            return 0.0
+        closes = [close for close, _ in history]
+        sigma = statistics.stdev(math.log(b / a) for a, b in pairwise(closes))
+        adv = statistics.fmean(volume for _, volume in list(history)[-self.volume_window :])
+        return sigma * math.sqrt(quantity / adv) if adv > 0 else 0.0
+
+    def _slip(self, direction: Direction, symbol: str, quantity: int) -> float:
+        slip = self.slippage(symbol, quantity)
         return 1.0 + slip if direction is Direction.BUY else 1.0 - slip
 
-    def _price(self, order: ApprovedOrderEvent, bar: MarketDataEvent, phase: int) -> float:
+    def _price(
+        self, order: ApprovedOrderEvent, bar: MarketDataEvent, phase: int, quantity: int
+    ) -> float:
         buy = order.direction is Direction.BUY
+        slip = self._slip(order.direction, order.symbol, quantity)
         if order.order_type is OrderType.LIMIT:
             assert order.limit_price is not None
             if phase == _INTRABAR_LIMIT:
                 return round(order.limit_price, 4)
-            at_open = bar.open * self._slip(order.direction)
+            at_open = bar.open * slip
             bound = min(at_open, order.limit_price) if buy else max(at_open, order.limit_price)
             return round(bound, 4)
         base = bar.open
         if order.order_type is OrderType.STOP and phase == _INTRABAR_STOP:
             assert order.stop_price is not None
             base = order.stop_price
-        price = base * self._slip(order.direction)
+        price = base * slip
         price = min(price, bar.high) if buy else max(price, bar.low)
         return round(price, 4)
 

@@ -60,6 +60,9 @@ execution:
   commission_per_share: 0.01
   commission_min: 0.0          # minimum commission per fill
   max_volume_pct: null         # cap fills at this % of each bar's volume
+  spread_bps: 0.0              # quoted bid-ask spread: each fill pays half of it
+  impact: 0.0                  # square-root impact: impact * sigma * sqrt(shares / ADV); ~1 is typical
+  volume_window: 20            # earlier bars that sigma and ADV are measured over
 
 risk:                          # null disables a limit
   max_position: 500            # max absolute shares per symbol

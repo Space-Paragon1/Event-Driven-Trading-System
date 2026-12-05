@@ -65,6 +65,14 @@ All notable changes to this project are documented here. The format follows
 - `trading health`: reads a paper trader's heartbeat file and exits 0 if the trader is
   running and on time, or 1 if it stopped, halted, failed or went quiet. The Compose
   health check uses it.
+- **Spread and market-impact slippage.** Beside the fixed `execution.slippage_bps`, fills
+  can pay half of `execution.spread_bps`, a quoted spread, and a square-root market impact,
+  `execution.impact × σ × sqrt(shares / ADV)`. σ (the stdev of close-to-close log returns)
+  and ADV (average volume per bar) are measured over the `execution.volume_window` (20)
+  bars before the fill bar, never the bar being traded, and each fill pays impact on the
+  shares it fills. Both are 0 by default, so results do not change.
+  `ExecutionSimulator.slippage(symbol, shares)` gives the current cost, and `fill_price`
+  takes the symbol and shares too.
 - **Buying-power check.** The execution simulator rejects an order the account cannot
   fund when it arrives: with it added, positions (at their last close) and open orders (at
   their limit, stop or reference price) may be worth at most `portfolio.margin_multiplier`

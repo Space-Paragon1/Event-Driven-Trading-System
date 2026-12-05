@@ -229,9 +229,15 @@ class ExecutionConfig:
     commission_per_share: float = 0.01
     commission_min: float = 0.0
     max_volume_pct: float | None = None  # None = no participation cap
+    spread_bps: float = 0.0  # quoted spread; each fill pays half
+    impact: float = 0.0  # square-root impact: impact * sigma * sqrt(shares / ADV)
+    volume_window: int = 20  # bars that sigma and ADV are measured over
 
     def __post_init__(self) -> None:
         _check(self.slippage_bps >= 0, "execution.slippage_bps", "must be >= 0")
+        _check(self.spread_bps >= 0, "execution.spread_bps", "must be >= 0")
+        _check(self.impact >= 0, "execution.impact", "must be >= 0")
+        _check(self.volume_window >= 2, "execution.volume_window", "must be at least 2")
         _check(self.commission_per_share >= 0, "execution.commission_per_share", "must be >= 0")
         _check(self.commission_min >= 0, "execution.commission_min", "must be >= 0")
         _check(
