@@ -199,7 +199,7 @@ def kurtosis(returns: Sequence[float]) -> float:
 
 
 def _central_moments(values: Sequence[float]) -> tuple[float, float, float]:
-    if len(values) < 2:
+    if not values:
         return 0.0, 0.0, 0.0
     mean = statistics.fmean(values)
     n = len(values)
