@@ -65,6 +65,14 @@ All notable changes to this project are documented here. The format follows
 - `trading health`: reads a paper trader's heartbeat file and exits 0 if the trader is
   running and on time, or 1 if it stopped, halted, failed or went quiet. The Compose
   health check uses it.
+- **Download cache.** `--cache-dir DIR` (`simulation.cache_dir`) keeps each Yahoo
+  Finance download as a CSV named after the symbol, interval and dates, with a SHA-256
+  checksum beside it in `sha256sum` format. Later runs of the same request read the file
+  instead of the network, so research reruns offline and on the same data. A file that no
+  longer matches its checksum, or has none, raises `DataError` rather than being replaced.
+  Ranges that have not ended yet in New York are not cached. Files are written under a
+  temporary name and renamed after their checksum, so an interrupted write leaves nothing
+  half-cached. Sweeps and walk-forward runs use the cache too.
 - **Spread and market-impact slippage.** Beside the fixed `execution.slippage_bps`, fills
   can pay half of `execution.spread_bps`, a quoted spread, and a square-root market impact,
   `execution.impact × σ × sqrt(shares / ADV)`. σ (the stdev of close-to-close log returns)

@@ -85,6 +85,7 @@ class SimulationConfig:
     start: str = "2024-01-01"
     end: str = "2024-12-31"
     interval: str = "1d"
+    cache_dir: str | None = None  # keep downloads here, checksummed, to rerun offline
     # csv ("{symbol}" in the path is replaced by each symbol)
     csv_path: str | None = None
 

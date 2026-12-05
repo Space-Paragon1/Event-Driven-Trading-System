@@ -25,6 +25,7 @@ from trading.events.types import (
 )
 from trading.execution.simulator import ExecutionSimulator
 from trading.logger.handler import EventLogger
+from trading.market_data.cache import BarCache
 from trading.market_data.csv_loader import CSVFeed
 from trading.market_data.feed import Feed, SyntheticFeed, merge_feeds
 from trading.market_data.state import MarketState
@@ -374,8 +375,9 @@ def build_feeds(cfg: BacktestConfig) -> list[Feed]:
     """Construct one feed per symbol, as described by ``cfg.simulation``."""
     sim = cfg.simulation
     if sim.data_source == "yfinance":
+        cache = BarCache(sim.cache_dir) if sim.cache_dir else None
         return [
-            YFinanceFeed(sym, start=sim.start, end=sim.end, interval=sim.interval)
+            YFinanceFeed(sym, start=sim.start, end=sim.end, interval=sim.interval, cache=cache)
             for sym in sim.symbols
         ]
     if sim.data_source == "csv":

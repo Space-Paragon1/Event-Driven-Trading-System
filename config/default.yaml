@@ -24,6 +24,7 @@ simulation:
   start: "2024-01-01"
   end: "2024-12-31"            # exclusive
   interval: 1d                 # 1d | 1wk | 1mo | 1h | ...
+  cache_dir: null              # keep downloads here, with checksums, and reuse them offline
 
   # csv: columns date,open,high,low,close,volume in ascending date order.
   # With several symbols use a template, e.g. data/{symbol}.csv

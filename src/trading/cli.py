@@ -192,8 +192,9 @@ def _paper_parser() -> argparse.ArgumentParser:
     _add_verbosity(p)
     # Data-source options do not apply: bars come from Alpaca.
     p.set_defaults(
-        source=None, bars=None, seed=None, csv_path=None, start=None, end=None, interval=None
-    )
+        source=None, bars=None, seed=None, csv_path=None, start=None, end=None, interval=None,
+        cache_dir=None,
+    )  # fmt: skip
     return p
 
 
@@ -267,6 +268,9 @@ def _add_data(p: argparse.ArgumentParser) -> None:
     data.add_argument("--to", dest="end", metavar="YYYY-MM-DD",
                       help="Yahoo Finance end date, exclusive (implies yfinance)")  # fmt: skip
     data.add_argument("--interval", help="Yahoo Finance bar interval, e.g. 1d, 1wk, 1h")
+    data.add_argument("--cache-dir", metavar="DIR",
+                      help="keep Yahoo Finance downloads here, with checksums, to rerun "
+                           "offline")  # fmt: skip
 
 
 def _add_trading(p: argparse.ArgumentParser) -> None:
@@ -327,6 +331,7 @@ def config_from_args(args: argparse.Namespace) -> BacktestConfig:
         "simulation.start": args.start,
         "simulation.end": args.end,
         "simulation.interval": args.interval,
+        "simulation.cache_dir": args.cache_dir,
         "strategy.type": args.strategy,
         "order_manager.sizing": args.sizing,
         "order_manager.quantity": args.quantity,

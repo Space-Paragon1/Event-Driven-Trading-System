@@ -226,6 +226,23 @@ and volume. The calendar is worked out from the exchange's rules and matches its
 calendar from 2000 on. `simulation.calendar: weekdays` puts a full session on every
 weekday instead, as earlier versions did, and reproduces their bars.
 
+### Caching downloads
+
+`--cache-dir DIR` (or `simulation.cache_dir`) keeps each Yahoo Finance download as a CSV
+file in `DIR`, and later runs with the same symbol, interval and dates read it from there,
+with no network at all:
+
+```bash
+trading --symbols SPY,QQQ --from 2015-01-01 --to 2025-01-01 --cache-dir data/cache
+```
+
+Each file has a checksum beside it, `SPY_1d_2015-01-01_2025-01-01.csv.sha256`, in the
+format `sha256sum` writes, so `shasum -a 256 -c *.sha256` checks the cache. A file that no
+longer matches its checksum stops the run instead of being downloaded again: Yahoo revises
+its adjusted history after every dividend, and a study's data changing under it should be
+noticed. Delete the file to download it afresh. A range that has not ended yet in New York
+is not cached, since its last bars could still change.
+
 ### Orders and fills
 
 Orders fill on later bars of their symbol:
@@ -840,7 +857,7 @@ src/trading/
 ├── backtest/engine.py         # pipeline wiring and the slice-by-slice event loop
 ├── bus/event_bus.py           # FIFO, breadth-first pub/sub
 ├── events/types.py            # every event type
-├── market_data/               # feeds (synthetic, CSV, Yahoo), slice merging, shared state
+├── market_data/               # feeds, download cache, calendars, slice merging, state
 ├── signal/                    # strategy bases, indicators, built-in strategies, registry
 ├── order_manager/             # target-position sizing, protective exits
 ├── risk/manager.py            # pre-trade limits
