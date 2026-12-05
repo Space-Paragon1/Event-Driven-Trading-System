@@ -29,6 +29,13 @@ All notable changes to this project are documented here. The format follows
   release and six months before a major release removes them.
 - `trading` exports `Direction`, `MarketDataEvent`, `PortfolioStrategy` and `HOLD`, so a
   strategy needs one import.
+- **Coverage from CI.** The docs workflow measures coverage on every push to `main` and
+  publishes a badge with the site; the README's badge reads it instead of a number typed
+  by hand. CI's job summary shows coverage by file.
+- **Throughput benchmark** (`tools/benchmark.py`, `make bench`): bars a second for a
+  ten-symbol, ten-year backtest. CI measures it on every push to `main`, keeps the history
+  on the site's Benchmarks page, and warns when it falls below three quarters of the
+  recent median.
 - **Examples** in [`examples/`](examples/README.md): a custom strategy backtested
   against buy and hold, a parallel sweep with its deflated Sharpe ratio, walk-forward
   validation with a bootstrap interval, and a custom strategy paper trading against Alpaca.

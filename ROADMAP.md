@@ -159,8 +159,8 @@ each release phase brings the README and changelog up to date with everything be
       reference
 - [x] Examples: custom strategy, sweep, walk-forward, paper trading
 - [ ] Published to PyPI from tagged releases with trusted publishing
-- [ ] Coverage reported from CI instead of a hard-coded badge
-- [ ] Throughput benchmark (bars per second) tracked in CI
+- [x] Coverage reported from CI instead of a hard-coded badge
+- [x] Throughput benchmark (bars per second) tracked in CI
 - [x] CONTRIBUTING, SECURITY, code of conduct, issue and pull request templates
 - [x] Dependabot for Python dependencies and GitHub Actions
 - [ ] Public API documented with a deprecation policy; 1.0.0 released

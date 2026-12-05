@@ -1,7 +1,8 @@
 name: Docs
 
-# Builds the documentation site on every pull request, and deploys it to GitHub
-# Pages from main.
+# Builds the documentation site on every pull request. On main it also measures
+# coverage and throughput, publishes both with the site (the README's coverage
+# badge and the Benchmarks page read them from there), and deploys to GitHub Pages.
 
 on:
   push:
@@ -16,6 +17,9 @@ concurrency:
   group: docs-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  SITE: https://space-paragon1.github.io/Event-Driven-Trading-System
+
 jobs:
   build:
     name: Build the site
@@ -27,6 +31,17 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: python -m pip install -e ".[dev]"
+      - name: Coverage
+        run: |
+          pytest --cov --cov-report=json:coverage.json -q
+          python tools/coverage_badge.py coverage.json docs/coverage.json
+          coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+      - name: Throughput
+        run: |
+          # The history so far is published with the site; start afresh without one.
+          curl -fsSL "$SITE/benchmarks.json" -o docs/benchmarks.json || echo "[]" > docs/benchmarks.json
+          python tools/benchmark.py --history docs/benchmarks.json --page docs/benchmarks.md \
+            --commit "$GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Build
         run: mkdocs build --strict
         env:

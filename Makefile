@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 PY ?= python
 
-.PHONY: help install lint format typecheck test cov check demo research docs docs-serve clean
+.PHONY: help install lint format typecheck test cov check demo research docs docs-serve bench clean
 
 help:  ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -37,6 +37,9 @@ docs:  ## Build the documentation site into site/ (pip install -e ".[docs]")
 
 docs-serve:  ## Serve the documentation with live reload
 	mkdocs serve
+
+bench:  ## Measure backtest throughput (bars a second)
+	$(PY) tools/benchmark.py
 
 research:  ## Rebuild docs/research (downloads its data once into data/cache)
 	trading study docs/research/study.yaml
