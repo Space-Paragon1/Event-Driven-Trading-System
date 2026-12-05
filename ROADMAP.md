@@ -155,7 +155,7 @@ each release phase brings the README and changelog up to date with everything be
 
 ## Phase 9: Docs and distribution (1.0.0)
 
-- [ ] Documentation site on GitHub Pages: tutorial, architecture, config reference, API
+- [x] Documentation site on GitHub Pages: tutorial, architecture, config reference, API
       reference
 - [x] Examples: custom strategy, sweep, walk-forward, paper trading
 - [ ] Published to PyPI from tagged releases with trusted publishing

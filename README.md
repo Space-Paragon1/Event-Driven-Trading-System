@@ -3,6 +3,7 @@
 [![CI](https://github.com/Space-Paragon1/Event-Driven-Trading-System/actions/workflows/ci.yml/badge.svg)](https://github.com/Space-Paragon1/Event-Driven-Trading-System/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-blue)
 ![Coverage](https://img.shields.io/badge/coverage-98%25-brightgreen)
+[![Docs](https://img.shields.io/badge/docs-site-blue)](https://space-paragon1.github.io/Event-Driven-Trading-System/)
 ![mypy](https://img.shields.io/badge/mypy-strict-blue)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -897,8 +898,14 @@ WHERE run_id = (SELECT run_id FROM runs ORDER BY started_at DESC LIMIT 1);
 ```bash
 make install     # pip install -e ".[dev]" and pre-commit hooks
 make check       # ruff + strict mypy + tests with coverage (what CI runs)
+make docs        # build the documentation site into site/ (make docs-serve to preview)
 make demo        # regenerate docs/images/backtest.png
 ```
+
+The [documentation site](https://space-paragon1.github.io/Event-Driven-Trading-System/)
+adds a tutorial, an architecture guide, a reference of every config key and the API
+reference to this README. CI builds it on every pull request and deploys it from `main`.
+What counts as public API, and how it is deprecated, is in [Stability](docs/stability.md).
 
 Without `make`: `ruff check . && ruff format --check . && mypy && pytest --cov`.
 

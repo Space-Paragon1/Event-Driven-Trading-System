@@ -10,11 +10,18 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 
-from trading import BacktestConfig, BacktestEngine, Signal, Strategy
-from trading.events.types import Direction, MarketDataEvent
-from trading.signal.base import HOLD
+from trading import (
+    HOLD,
+    BacktestConfig,
+    BacktestEngine,
+    Direction,
+    MarketDataEvent,
+    Signal,
+    Strategy,
+)
 
 
+# --8<-- [start:strategy]
 class Breakout(Strategy):
     """Long on a close above the highest high of the last *entry* bars; flat below the
     lowest low of the last *exit* bars."""
@@ -41,6 +48,9 @@ class Breakout(Strategy):
             return HOLD
         finally:
             history.append(bar)
+
+
+# --8<-- [end:strategy]
 
 
 def main() -> None:

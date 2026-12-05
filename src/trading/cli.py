@@ -51,6 +51,7 @@ commands:
   {PROG} runs             list stored runs and sweeps
   {PROG} health ...       check a paper trader's heartbeat (for health checks)
   {PROG} compare ...      compare a paper session with a backtest over its bars
+  {PROG} study SPEC       walk every strategy of a study forward; write the report
   ({PROG} COMMAND --help for details)
 
 examples:

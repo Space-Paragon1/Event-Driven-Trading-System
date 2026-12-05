@@ -30,6 +30,13 @@ STRATEGIES: dict[str, StrategyFactory] = {
         syms[0], syms[1], cfg.lookback, cfg.entry_z, cfg.exit_z
     ),
 }
+"""Strategy names and the factories that build them from config, seed and symbols.
+
+Add an entry at module level to use a strategy of your own by name, in config
+files, sweeps (whose worker processes import that module too) and studies::
+
+    STRATEGIES["breakout"] = lambda cfg, seed, symbols: Breakout()
+"""
 
 # Strategies that need a minimum number of symbols, and shorting.
 MIN_SYMBOLS = {"pairs": 2, "momentum_rotation": 2}

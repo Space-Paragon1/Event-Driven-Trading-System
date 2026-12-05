@@ -21,12 +21,9 @@ import argparse
 import sys
 from collections import defaultdict, deque
 
-from trading import BacktestConfig, Signal, Strategy
+from trading import HOLD, BacktestConfig, Direction, MarketDataEvent, Signal, Strategy
 from trading.errors import ConfigError
-from trading.events.types import Direction, MarketDataEvent
-from trading.live.alpaca import AlpacaClient
-from trading.live.trader import PaperTrader
-from trading.signal.base import HOLD
+from trading.live import AlpacaClient, PaperTrader
 
 
 class FadeLosingStreaks(Strategy):

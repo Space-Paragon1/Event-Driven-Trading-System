@@ -17,10 +17,23 @@ All notable changes to this project are documented here. The format follows
   out-of-sample report chains each test window's benchmark, as it chains their equity.
   `PerformanceMetrics.benchmark_curve()` returns the benchmark's value at each bar, as
   does `BacktestResult.benchmark_curve`.
+- **Documentation site** for GitHub Pages, built with MkDocs: a tutorial, the user guide
+  (this README), an architecture guide, a configuration reference generated from
+  `config/default.yaml` (every key now has a comment, and a test keeps it that way), the
+  examples, the research study, the deployment guide, and an API reference generated from
+  the docstrings. `make docs` builds it; CI builds it with `--strict` on every pull request
+  and deploys it from `main`.
+- **Stability policy** ([`docs/stability.md`](docs/stability.md)): what is public API (the
+  names on the API reference page, the command line, the config and study formats),
+  semantic versioning from 1.0.0, and deprecations that warn for at least one minor
+  release and six months before a major release removes them.
+- `trading` exports `Direction`, `MarketDataEvent`, `PortfolioStrategy` and `HOLD`, so a
+  strategy needs one import.
 - **Examples** in [`examples/`](examples/README.md): a custom strategy backtested
   against buy and hold, a parallel sweep with its deflated Sharpe ratio, walk-forward
   validation with a bootstrap interval, and a custom strategy paper trading against Alpaca.
   They are type-checked, and the tests run each one.
+- `trading --help` lists `trading study`.
 - **Contributor guides:** `CONTRIBUTING.md` (setup, the change checklist, adding a
   strategy), `SECURITY.md` (private vulnerability reports and what is in scope), a code of
   conduct, issue forms for bugs and feature requests, and a pull request template.

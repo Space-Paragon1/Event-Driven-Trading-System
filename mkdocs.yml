@@ -1,0 +1,90 @@
+site_name: Event-Driven Trading System
+site_description: A causal, event-driven backtesting and paper-trading engine in Python.
+site_url: https://space-paragon1.github.io/Event-Driven-Trading-System/
+repo_url: https://github.com/Space-Paragon1/Event-Driven-Trading-System
+repo_name: Event-Driven-Trading-System
+edit_uri: edit/main/docs/
+copyright: MIT License
+
+nav:
+  - Home: index.md
+  - Tutorial: tutorial.md
+  - User guide: guide.md
+  - Architecture: architecture.md
+  - Configuration: configuration.md
+  - Examples: examples.md
+  - Research: research/README.md
+  - Deployment: deployment.md
+  - API reference: api.md
+  - Stability: stability.md
+  - Changelog: https://github.com/Space-Paragon1/Event-Driven-Trading-System/blob/main/CHANGELOG.md
+  - Contributing: https://github.com/Space-Paragon1/Event-Driven-Trading-System/blob/main/CONTRIBUTING.md
+
+theme:
+  name: material
+  features:
+    - content.code.copy
+    - navigation.top
+    - navigation.footer
+    - search.suggest
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      toggle:
+        icon: material/weather-night
+        name: Dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      toggle:
+        icon: material/weather-sunny
+        name: Light mode
+
+hooks:
+  - tools/docs_hooks.py
+
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [src]
+          options:
+            docstring_style: google
+            extensions:
+              - tools/griffe_rst.py:RstToMarkdown
+            show_source: false
+            show_root_heading: true
+            show_root_full_path: false
+            show_symbol_type_heading: true
+            show_symbol_type_toc: true
+            members_order: source
+            merge_init_into_class: true
+            separate_signature: true
+            show_signature_annotations: true
+            signature_crossrefs: true
+            filters: ["!^_"]
+            heading_level: 3
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets:
+      base_path: ["."]
+      check_paths: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+

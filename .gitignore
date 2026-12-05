@@ -53,3 +53,11 @@ secrets.json
 
 # Downloaded bars (trading --cache-dir, make research)
 data/cache/
+
+# mkdocs build output
+site/
+
+# Generated in CI and published with the docs site
+docs/coverage.json
+docs/benchmarks.json
+coverage.json

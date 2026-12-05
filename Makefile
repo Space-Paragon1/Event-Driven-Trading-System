@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 PY ?= python
 
-.PHONY: help install lint format typecheck test cov check demo research clean
+.PHONY: help install lint format typecheck test cov check demo research docs docs-serve clean
 
 help:  ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -31,6 +31,12 @@ check: lint typecheck cov  ## Everything CI runs
 
 demo:  ## Regenerate the README chart
 	trading --config config/demo.yaml --save-chart docs/images/backtest.png
+
+docs:  ## Build the documentation site into site/ (pip install -e ".[docs]")
+	mkdocs build --strict
+
+docs-serve:  ## Serve the documentation with live reload
+	mkdocs serve
 
 research:  ## Rebuild docs/research (downloads its data once into data/cache)
 	trading study docs/research/study.yaml
