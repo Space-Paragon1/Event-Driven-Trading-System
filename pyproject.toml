@@ -25,7 +25,10 @@ classifiers = [
     "Topic :: Office/Business :: Financial :: Investment",
     "Typing :: Typed",
 ]
-dependencies = ["pyyaml>=6.0"]
+dependencies = [
+    "pyyaml>=6.0",
+    "tzdata>=2024.1",  # New York market hours where the OS has no time zone database
+]
 
 [project.optional-dependencies]
 data = ["yfinance>=0.2.40"]

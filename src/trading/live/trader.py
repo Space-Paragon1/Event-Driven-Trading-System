@@ -8,7 +8,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Protocol, TypeVar
 
 from trading.backtest.engine import (
@@ -22,6 +22,7 @@ from trading.config import TIMEFRAME_PERIODS_PER_YEAR, BacktestConfig
 from trading.errors import BrokerError, ConfigError, TradingError
 from trading.events.types import CARRIED, Direction, EndOfBarEvent, FillEvent, MarketDataEvent
 from trading.live.alpaca import Account
+from trading.live.calendar import MarketCalendar, Session
 from trading.live.execution import Broker, BrokerExecution
 from trading.live.resume import (
     PreviousSession,
@@ -42,6 +43,8 @@ from trading.signal.registry import build_strategy
 log = logging.getLogger(__name__)
 
 MAX_CONSECUTIVE_ERRORS = 5
+OPEN_LEAD = timedelta(minutes=1)  # wake this long before the open, to queue orders for it
+CALENDAR_AHEAD = timedelta(days=30)  # how far ahead to fetch the market calendar
 
 _C = TypeVar("_C")
 
@@ -52,6 +55,8 @@ class PaperBroker(Broker, SessionBroker, Protocol):
     def get_account(self) -> Account: ...
 
     def get_clock(self) -> dict[str, Any]: ...
+
+    def get_calendar(self, start: date, end: date) -> list[Session]: ...
 
     def get_bars(
         self,
@@ -222,6 +227,8 @@ class PaperTrader:
         self._strategy = strategy
         self.run_id = run_id or uuid.uuid4().hex[:12]
         self._last: datetime | None = None
+        self._calendar = MarketCalendar([])
+        self._calendar_from: date | None = None
 
     @property
     def symbols(self) -> tuple[str, ...]:
@@ -386,13 +393,15 @@ class PaperTrader:
         # all days, and a trading day holds about 6.5 of 24 hours of bars.
         factor = 1.5 if self.bar >= timedelta(days=1) else 5.5
         start = now - self.bar * max(self.warmup_bars, 1) * factor - timedelta(days=5)
+        self._refresh_calendar(start, now)
         history = self.broker.get_bars(self.symbols, self.timeframe, start=start, end=now)
         feeds = []
         for symbol in self.symbols:
-            done = [b for b in history.get(symbol, []) if self._complete(b, now)]
-            if done:
-                newest = done[-1].timestamp
+            complete = [b for b in history.get(symbol, []) if self._complete(b, now)]
+            if complete:
+                newest = complete[-1].timestamp
                 self._last = newest if self._last is None else max(self._last, newest)
+            done = [b for b in complete if self._in_session(b)]
             feeds.append(MemoryFeed(symbol, done[-self.warmup_bars :] if self.warmup_bars else []))
         if self._last is None:
             self._last = now - self.bar - self.settle
@@ -426,36 +435,88 @@ class PaperTrader:
                     if failures >= MAX_CONSECUTIVE_ERRORS:
                         raise
                 if self.max_iterations is None or iteration < self.max_iterations:
-                    self._sleep(self.poll_seconds)
+                    self._sleep(self._pause())
         except KeyboardInterrupt:
             log.info("Interrupted; stopping")
         return traded
 
     def _new_slices(self) -> list[tuple[datetime, list[MarketDataEvent]]]:
-        assert self._last is not None
+        last = self._last
+        assert last is not None
         now = self._clock()
+        self._refresh_calendar(last, now)
         bars = self.broker.get_bars(
-            self.symbols, self.timeframe, start=self._last + timedelta(seconds=1), end=now
+            self.symbols, self.timeframe, start=last + timedelta(seconds=1), end=now
         )
+        complete = {
+            symbol: [
+                b for b in bars.get(symbol, []) if b.timestamp > last and self._complete(b, now)
+            ]
+            for symbol in self.symbols
+        }
+        # Bars outside the session are skipped, but never fetched again.
+        self._last = max((b[-1].timestamp for b in complete.values() if b), default=last)
         feeds = [
-            MemoryFeed(
-                symbol,
-                [
-                    b
-                    for b in bars.get(symbol, [])
-                    if b.timestamp > self._last and self._complete(b, now)
-                ],
-            )
+            MemoryFeed(symbol, [b for b in complete[symbol] if self._in_session(b)])
             for symbol in self.symbols
         ]
         slices = list(merge_feeds(feeds))
         if slices:
-            self._last = slices[-1][0]
-            log.info("%d new bar(s) up to %s", len(slices), self._last.isoformat())
+            log.info("%d new bar(s) up to %s", len(slices), slices[-1][0].isoformat())
         return slices
 
     def _complete(self, bar: MarketDataEvent, now: datetime) -> bool:
         return bar.timestamp + self.bar + self.settle <= now
+
+    # ------------------------------------------------------------------ market calendar
+
+    def _refresh_calendar(self, since: datetime, now: datetime) -> None:
+        """Make sure the calendar covers *since* up to well beyond *now*."""
+        known_until = self._calendar.last_close
+        if (
+            self._calendar_from is not None
+            and since.date() >= self._calendar_from
+            and known_until is not None
+            and known_until > now + CALENDAR_AHEAD / 2
+        ):
+            return
+        start = since.date() - timedelta(days=1)
+        self._calendar = MarketCalendar(
+            self.broker.get_calendar(start, (now + CALENDAR_AHEAD).date())
+        )
+        self._calendar_from = start
+
+    def _in_session(self, bar: MarketDataEvent) -> bool:
+        """Whether *bar* falls in regular trading hours (daily bars always do)."""
+        return self._calendar.overlaps(bar.timestamp, bar.timestamp + self.bar)
+
+    def _pause(self) -> float:
+        """Seconds until the next loop: the poll interval, or longer while the market is closed.
+
+        A closed market is polled until its last bar has completed, then left
+        until just before the next open. Bars that completed meanwhile (such
+        as a daily bar) are traded then, so their orders queue for the open.
+        """
+        now = self._clock()
+        calendar = self._calendar
+        closed_at = calendar.previous_close(now)
+        next_open = calendar.next_open(now)
+        if (
+            calendar.is_open(now)
+            or next_open is None
+            or closed_at is None
+            or now < closed_at + self.settle + timedelta(seconds=self.poll_seconds)
+        ):
+            return self.poll_seconds
+        wait = (next_open - OPEN_LEAD - now).total_seconds()
+        if wait <= self.poll_seconds:
+            return self.poll_seconds
+        log.info(
+            "Market closed; waiting %s for the open at %s",
+            _duration(wait),
+            next_open.isoformat(timespec="minutes"),
+        )
+        return wait
 
 
 def _take_over(
@@ -479,6 +540,11 @@ def _take_over(
     if resumed.targets:
         _find(components, OrderManager).resume(resumed.targets, at)
         bus.run()
+
+
+def _duration(seconds: float) -> str:
+    minutes = round(seconds / 60)
+    return f"{minutes // 60}h {minutes % 60:02d}m"
 
 
 def _marked_equity(resumed: ResumedState, market: MarketState) -> float:

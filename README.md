@@ -454,6 +454,10 @@ A session runs in four steps:
    cross.
 3. **Loop.** Every `--poll` seconds it collects fills for working orders, then runs the bars
    that completed since the last loop through the pipeline, exactly as a backtest would.
+   It follows Alpaca's market calendar. Only bars in regular trading hours are traded, so
+   pre- and post-market bars and anything after an early close are skipped, as are
+   weekends and holidays. Once the market has closed and its last bar is in, the trader
+   sleeps until a minute before the next open.
 4. **Stop.** On Ctrl-C, or after `--iterations` loops, it cancels its open orders and prints
    the session report. Positions are left as they are, and so are their stop-losses and
    take-profits resting at the broker, which keep protecting them while the trader is down.
@@ -473,8 +477,9 @@ How orders reach the broker:
   working, its exits come off the broker and are checked against each completed bar
   instead (once crossed, they exit at market). They rest again once the symbol is quiet.
   Exits Alpaca refuses are checked on completed bars for the rest of the session.
-- With daily bars, a bar completes at midnight New York time and Alpaca queues the market
-  order for the next open, matching the backtest's next-open fills.
+- With daily bars, a bar completes at midnight New York time. The trader trades it a minute
+  before the next open and Alpaca queues the order for the open, matching the backtest's
+  next-open fills.
 - `--dry-run` runs the backtest's execution simulator on the live bars and sends nothing.
   `--feed` picks Alpaca's free `iex` data (the default) or paid `sip` data.
 

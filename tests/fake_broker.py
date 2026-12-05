@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from trading.errors import BrokerError
 from trading.events.types import MarketDataEvent
 from trading.live.alpaca import Account, BrokerOrder, BrokerPosition
+from trading.live.calendar import Session
 from trading.portfolio.position import Position
 
 NOW = datetime(2024, 1, 2, 15, 0, tzinfo=UTC)
@@ -96,6 +97,8 @@ class FakeBroker:
             "next_close": "2024-01-03T21:00:00Z",
         }
         self.clock_error: BrokerError | None = None
+        self.sessions: list[Session] | None = None  # None: the market never closes
+        self.calendar_calls: list[tuple[date, date]] = []
         self.positions: list[BrokerPosition] = []  # held besides the orders' fills
         self.open_orders: list[BrokerOrder] = []  # open besides the working orders
         self.bars: dict[str, list[MarketDataEvent]] = {}
@@ -256,6 +259,16 @@ class FakeBroker:
         if self.clock_error is not None:
             raise self.clock_error
         return self.market_clock
+
+    def get_calendar(self, start: date, end: date) -> list[Session]:
+        self.calendar_calls.append((start, end))
+        if self.sessions is not None:
+            return [s for s in self.sessions if start <= s.open.date() <= end]
+        days = range((end - start).days + 1)
+        midnights = [
+            datetime.combine(start + timedelta(days=d), datetime.min.time(), UTC) for d in days
+        ]
+        return [Session(m, m + timedelta(days=1)) for m in midnights]
 
     def get_positions(self) -> list[BrokerPosition]:
         held: dict[str, Position] = {}

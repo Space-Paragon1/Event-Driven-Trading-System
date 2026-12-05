@@ -8,7 +8,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from email.message import Message
 from typing import Any
 
@@ -29,6 +29,7 @@ from trading.live.alpaca import (
     tick_round,
     urllib_transport,
 )
+from trading.live.calendar import Session
 
 Response = tuple[int, Any] | OSError
 
@@ -210,6 +211,21 @@ def test_order_listing_stops_when_a_full_page_has_nothing_new(
         "b-1"
     ]
     assert len(transport.calls) == 2
+
+
+def test_calendar_sessions_come_back_in_utc() -> None:
+    days = [
+        {"date": "2024-01-02", "open": "09:30", "close": "16:00", "session_open": "0400"},
+        {"date": "2024-07-03", "open": "09:30", "close": "13:00"},  # early close, summer time
+    ]
+    client, transport, _ = _client((200, days))
+    sessions = client.get_calendar(date(2024, 1, 2), date(2024, 7, 3))
+    assert transport.path() == "/v2/calendar"
+    assert transport.query() == {"start": "2024-01-02", "end": "2024-07-03"}
+    assert sessions == [
+        Session(datetime(2024, 1, 2, 14, 30, tzinfo=UTC), datetime(2024, 1, 2, 21, tzinfo=UTC)),
+        Session(datetime(2024, 7, 3, 13, 30, tzinfo=UTC), datetime(2024, 7, 3, 17, tzinfo=UTC)),
+    ]
 
 
 # --------------------------------------------------------------------------- orders

@@ -5,8 +5,9 @@ from __future__ import annotations
 import dataclasses
 import json
 import sqlite3
+from collections.abc import Mapping
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ from trading.config import BacktestConfig
 from trading.errors import BrokerError, ConfigError, TradingError
 from trading.events.types import Direction, MarketDataEvent
 from trading.live.alpaca import BrokerOrder, BrokerPosition
+from trading.live.calendar import Session
 from trading.live.trader import PaperResult, PaperTrader
 from trading.persistence.sqlite_writer import SQLiteWriter
 from trading.signal.base import Signal, Strategy
@@ -324,6 +326,102 @@ def test_ctrl_c_ends_the_session_cleanly(caplog: pytest.LogCaptureFixture) -> No
     assert (result.bars, result.report) == (0, None)
     assert "No completed bars yet." in str(result)
     assert "positions: flat" in str(result)
+
+
+# --------------------------------------------------------------------------- market calendar
+
+
+def _nyse(first: date, last: date, early: Mapping[date, time] | None = None) -> list[Session]:
+    """Weekday sessions from *first* to *last*, closed on New Year's Day 2024."""
+    days = (first + timedelta(days=i) for i in range((last - first).days + 1))
+    return [
+        Session.local(d, time(9, 30), (early or {}).get(d, time(16)))
+        for d in days
+        if d.weekday() < 5 and d != date(2024, 1, 1)
+    ]
+
+
+class Recorder(Strategy):
+    """Records the bars it is given; never trades."""
+
+    name = "recorder"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.seen: list[datetime] = []
+
+    def on_bar(self, bar: MarketDataEvent) -> Signal:
+        self.seen.append(bar.timestamp)
+        return Direction.HOLD, 0.0
+
+
+def test_skips_days_without_a_session_and_waits_for_the_open() -> None:
+    broker, clock = _world()  # Saturday 6 January, noon in New York
+    broker.sessions = _nyse(date(2023, 12, 1), date(2024, 2, 29))
+    strategy = Recorder()
+    result = _trader(
+        broker, clock, strategy=strategy, warmup_bars=10, poll_seconds=60.0, max_iterations=2
+    ).run()
+    days = [t.day for t in strategy.seen]
+    assert days == [2, 3, 4, 5]  # not the 1st (a holiday) nor the weekend's bars
+    monday = datetime(2024, 1, 8, 14, 29, tzinfo=UTC)  # a minute before the open
+    assert clock.sleeps == [(monday - (DAY0 + timedelta(days=5.5))).total_seconds()]
+    assert result.bars == 0
+
+
+def _hour_bars(day: date, symbol: str = "AAPL") -> list[MarketDataEvent]:
+    start = datetime.combine(day, time(13), UTC)  # 08:00 in New York, before the open
+    return [
+        dataclasses.replace(b, timestamp=start + timedelta(hours=i))
+        for i, b in enumerate(daily_bars([100.0 + i for i in range(12)], symbol=symbol))
+    ]
+
+
+@pytest.mark.parametrize(
+    ("closes", "hours"),
+    [(time(16), [14, 15, 16, 17, 18, 19, 20]), (time(13), [14, 15, 16, 17])],
+)
+def test_intraday_bars_outside_regular_hours_are_skipped(closes: time, hours: list[int]) -> None:
+    jan2 = date(2024, 1, 2)
+    clock = FakeClock(datetime(2024, 1, 3, 2, tzinfo=UTC))  # that evening
+    broker = FakeBroker(clock=clock)
+    broker.bars["AAPL"] = _hour_bars(jan2)
+    broker.sessions = _nyse(jan2, date(2024, 1, 31), early={jan2: closes})
+    strategy = Recorder()
+    _trader(broker, clock, strategy=strategy, timeframe="1Hour", warmup_bars=50).run()
+    assert [t.hour for t in strategy.seen] == hours  # UTC: 14:00 is 09:00-10:00 in New York
+
+
+def test_after_the_close_it_polls_until_the_last_bar_is_in() -> None:
+    jan2 = date(2024, 1, 2)
+    clock = FakeClock(datetime(2024, 1, 2, 20, 50, tzinfo=UTC))  # ten minutes before the close
+    broker = FakeBroker(clock=clock)
+    broker.bars["AAPL"] = _hour_bars(jan2)
+    broker.sessions = _nyse(jan2, date(2024, 1, 31))
+    strategy = Recorder()
+    _trader(
+        broker, clock, strategy=strategy, timeframe="1Hour", warmup_bars=50, poll_seconds=900.0
+    ).run()
+    assert strategy.seen[-1] == datetime(2024, 1, 2, 20, tzinfo=UTC)  # the session's last bar
+    open_jan3 = datetime(2024, 1, 3, 14, 29, tzinfo=UTC)
+    after_close = datetime(2024, 1, 2, 21, 20, tzinfo=UTC)
+    assert clock.sleeps == [900.0, 900.0, (open_jan3 - after_close).total_seconds()]
+
+
+def test_just_before_the_open_it_polls_as_usual() -> None:
+    clock = FakeClock(datetime(2024, 1, 2, 14, 28, 30, tzinfo=UTC))  # 09:28:30 in New York
+    broker = FakeBroker(clock=clock)
+    broker.sessions = _nyse(date(2023, 12, 1), date(2024, 1, 31))
+    _trader(broker, clock, poll_seconds=60.0, max_iterations=2).run()
+    assert clock.sleeps == [60.0]
+
+
+def test_the_calendar_is_fetched_again_before_it_runs_out() -> None:
+    broker, clock = _world()
+    _trader(broker, clock, poll_seconds=10 * DAY, max_iterations=3).run()
+    assert len(broker.calendar_calls) == 2
+    start, end = broker.calendar_calls[-1]
+    assert end - start > timedelta(days=30)
 
 
 # --------------------------------------------------------------------------- resuming

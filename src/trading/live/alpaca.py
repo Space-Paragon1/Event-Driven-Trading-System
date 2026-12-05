@@ -23,13 +23,15 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as dt_time
 from typing import Any
 
 from trading import __version__
 from trading.config import DATA_FEEDS, TIMEFRAMES
 from trading.errors import BrokerError, ConfigError
 from trading.events.types import MarketDataEvent
+from trading.live.calendar import Session
 
 log = logging.getLogger(__name__)
 
@@ -199,6 +201,22 @@ class AlpacaClient:
     def get_clock(self) -> dict[str, Any]:
         result: dict[str, Any] = self._request("GET", PAPER_URL, "/v2/clock")
         return result
+
+    def get_calendar(self, start: date, end: date) -> list[Session]:
+        """Regular trading sessions from *start* to *end*, both included.
+
+        Days without a session (weekends, holidays) are absent; early-close
+        days close early.
+        """
+        params = {"start": start.isoformat(), "end": end.isoformat()}
+        return [
+            Session.local(
+                date.fromisoformat(str(day["date"])),
+                _clock_time(day["open"]),
+                _clock_time(day["close"]),
+            )
+            for day in self._request("GET", PAPER_URL, "/v2/calendar", params)
+        ]
 
     def get_positions(self) -> list[BrokerPosition]:
         return [
@@ -426,6 +444,12 @@ class AlpacaClient:
 
 
 # --------------------------------------------------------------------------- helpers
+
+
+def _clock_time(value: Any) -> dt_time:
+    """``"09:30"`` (or ``"0930"``) as a time of day."""
+    text = str(value).replace(":", "")
+    return dt_time(int(text[:2]), int(text[2:4]))
 
 
 def _time_or_none(value: Any) -> datetime | None:

@@ -19,6 +19,11 @@ All notable changes to this project are documented here. The format follows
   open orders, re-places exits (ATR stops keep their level) and completes orders it had
   not finished. Nothing is bought twice, and a position a protective exit closed stays
   closed until the next signal. With no earlier session it starts a new one.
+- **Market calendar for paper trading.** The trader reads Alpaca's calendar and trades only
+  bars in regular trading hours: pre- and post-market bars, bars after an early close, and
+  bars on weekends and holidays are skipped. Once the market has closed and its last bar is
+  in, it sleeps until a minute before the next open instead of polling all night. Adds a
+  dependency on `tzdata`, for New York time where the system has no time zone database.
 - `TargetEvent`: the order manager publishes each change of a symbol's target position,
   and the run store records it in a new `targets` table.
 - `runs.resumed_from` links a resumed session to the one it continued. The SQLite schema is
