@@ -157,7 +157,7 @@ each release phase brings the README and changelog up to date with everything be
 
 - [ ] Documentation site on GitHub Pages: tutorial, architecture, config reference, API
       reference
-- [ ] Examples: custom strategy, sweep, walk-forward, paper trading
+- [x] Examples: custom strategy, sweep, walk-forward, paper trading
 - [ ] Published to PyPI from tagged releases with trusted publishing
 - [ ] Coverage reported from CI instead of a hard-coded badge
 - [ ] Throughput benchmark (bars per second) tracked in CI

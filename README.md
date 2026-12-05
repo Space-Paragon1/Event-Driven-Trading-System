@@ -420,6 +420,10 @@ result = BacktestEngine(config, strategy=LongTheLeader()).run()
 To make a strategy available from the CLI and config, add it to `STRATEGIES` in
 [`signal/registry.py`](src/trading/signal/registry.py).
 
+[`examples/`](examples/README.md) has runnable scripts: a custom strategy against buy and
+hold, a sweep and its deflated Sharpe ratio, walk-forward validation, and a custom strategy
+paper trading. The tests run each of them.
+
 ## Research
 
 ### Parameter sweeps
@@ -925,7 +929,7 @@ src/trading/
 ├── execution/simulator.py     # fills from OHLCV bars: order types, slippage, volume caps
 ├── portfolio/                 # position accounting, PortfolioTracker
 ├── metrics/                   # pure stats, round-trip trades, report
-├── research/                  # parameter grids, sweeps, walk-forward
+├── research/                  # parameter grids, sweeps, walk-forward, studies
 ├── live/                      # Alpaca client, broker execution, paper trader, alerts
 ├── persistence/               # SQLite schema, run and sweep storage
 ├── visualization/chart.py

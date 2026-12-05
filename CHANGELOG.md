@@ -17,6 +17,10 @@ All notable changes to this project are documented here. The format follows
   out-of-sample report chains each test window's benchmark, as it chains their equity.
   `PerformanceMetrics.benchmark_curve()` returns the benchmark's value at each bar, as
   does `BacktestResult.benchmark_curve`.
+- **Examples** in [`examples/`](examples/README.md): a custom strategy backtested
+  against buy and hold, a parallel sweep with its deflated Sharpe ratio, walk-forward
+  validation with a bootstrap interval, and a custom strategy paper trading against Alpaca.
+  They are type-checked, and the tests run each one.
 - **Contributor guides:** `CONTRIBUTING.md` (setup, the change checklist, adding a
   strategy), `SECURITY.md` (private vulnerability reports and what is in scope), a code of
   conduct, issue forms for bugs and feature requests, and a pull request template.

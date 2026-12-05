@@ -114,7 +114,7 @@ ignore = [
 
 [tool.mypy]
 python_version = "3.11"
-files = ["src"]
+files = ["src", "examples"]
 strict = true
 warn_unreachable = true
 
