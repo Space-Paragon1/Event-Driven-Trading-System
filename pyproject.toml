@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "event-trading-system"
-version = "0.3.0"
+version = "1.0.0"
 description = "A causal, event-driven backtesting engine with risk management, realistic execution and rich performance analytics."
 readme = "README.md"
 license = "MIT"
@@ -13,7 +13,7 @@ authors = [{ name = "Alex Chidera Umeasalugo" }]
 requires-python = ">=3.11"
 keywords = ["backtesting", "trading", "event-driven", "quant", "finance"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Financial and Insurance Industry",
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",

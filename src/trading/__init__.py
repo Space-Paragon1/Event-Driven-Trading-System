@@ -13,7 +13,7 @@ public API; see the stability policy in the documentation.
 
 from __future__ import annotations
 
-__version__ = "0.3.0"
+__version__ = "1.0.0"
 
 from trading.backtest.engine import BacktestEngine, BacktestResult
 from trading.config import BacktestConfig

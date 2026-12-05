@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-05
+
+The first stable release. The Python API on the documentation site's API reference, the
+`trading` command, and the config and study file formats are now public API, changed only
+as the [stability policy](https://space-paragon1.github.io/Event-Driven-Trading-System/stability/) describes. Since 0.3.0: costs modelled closer
+to a broker (buying power, spread and market impact), benchmark-relative metrics,
+bootstrap confidence intervals and the deflated Sharpe ratio, a reproducible walk-forward
+study of every built-in strategy, examples, a documentation site, and releases on PyPI.
+
 ### Added
 
 - **Alpha, beta, information ratio and tracking error** against the buy-and-hold
@@ -345,7 +354,8 @@ are not comparable with this version.
   MA-crossover, RSI and random strategies, order manager, risk manager, execution
   simulator, portfolio tracker, metrics, SQLite persistence and an equity chart.
 
-[Unreleased]: https://github.com/Space-Paragon1/Event-Driven-Trading-System/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Space-Paragon1/Event-Driven-Trading-System/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/Space-Paragon1/Event-Driven-Trading-System/compare/v0.3.0...v1.0.0
 [0.3.0]: https://github.com/Space-Paragon1/Event-Driven-Trading-System/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Space-Paragon1/Event-Driven-Trading-System/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Space-Paragon1/Event-Driven-Trading-System/releases/tag/v0.1.0
