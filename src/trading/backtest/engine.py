@@ -386,6 +386,7 @@ def build_feeds(cfg: BacktestConfig) -> list[Feed]:
             annual_volatility=sim.annual_volatility,
             correlation=sim.correlation,
             market_seed=market_seed,
+            calendar=sim.calendar,
         )
         for i, sym in enumerate(sim.symbols)
     ]

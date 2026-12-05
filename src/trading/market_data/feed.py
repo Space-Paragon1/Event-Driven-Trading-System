@@ -12,8 +12,12 @@ from typing import Protocol
 
 from trading.errors import DataError
 from trading.events.types import MarketDataEvent
+from trading.market_data import nyse
 
 TRADING_DAYS_PER_YEAR = 252
+CALENDARS = ("nyse", "weekdays")  # the days synthetic bars fall on
+_SESSION_HOURS = 6.5  # a regular session, 9:30 to 16:00
+_EARLY_HOURS = 3.5  # a session that closes at 13:00
 
 
 class Feed(Protocol):
@@ -32,8 +36,11 @@ class Feed(Protocol):
 class SyntheticFeed:
     """Daily OHLCV bars from a geometric Brownian motion.
 
-    Prices follow ``dS/S = mu dt + sigma dW`` sampled once per business day,
+    Prices follow ``dS/S = mu dt + sigma dW`` sampled once per trading day,
     with a small overnight gap between the previous close and the next open.
+    By default the trading days are the New York Stock Exchange's: no bars
+    on its holidays, and on its early-close days a session of 3.5 hours
+    instead of 6.5, with drift, variance and volume to match.
     Fully deterministic for a given *seed*, which makes it ideal for tests and
     reproducible demos. It is not a model of any real instrument.
 
@@ -49,9 +56,11 @@ class SyntheticFeed:
         start_price:        Price before the first bar.
         annual_drift:       Expected annual log-return ``mu``.
         annual_volatility:  Annualised volatility ``sigma``.
-        start:              Date of the first bar (rolled forward past weekends).
+        start:              Date of the first bar (rolled forward to a trading day).
         correlation:        Weight of the shared market factor, in ``[0, 1)``.
         market_seed:        Seed of the shared market factor.
+        calendar:           ``nyse``, or ``weekdays`` for a full session on every
+                            weekday (the bars of earlier versions).
     """
 
     def __init__(
@@ -65,6 +74,7 @@ class SyntheticFeed:
         start: datetime = datetime(2024, 1, 2),
         correlation: float = 0.0,
         market_seed: int | None = None,
+        calendar: str = "nyse",
     ) -> None:
         if n_bars < 0:
             raise ValueError(f"n_bars must be non-negative, got {n_bars}")
@@ -74,6 +84,8 @@ class SyntheticFeed:
             raise ValueError(f"annual_volatility must be non-negative, got {annual_volatility}")
         if not 0.0 <= correlation < 1.0:
             raise ValueError(f"correlation must be in [0, 1), got {correlation}")
+        if calendar not in CALENDARS:
+            raise ValueError(f"calendar must be one of {', '.join(CALENDARS)}, got {calendar!r}")
         self.symbol = symbol
         self.n_bars = n_bars
         self.seed = seed
@@ -83,6 +95,7 @@ class SyntheticFeed:
         self.start = start
         self.correlation = correlation
         self.market_seed = market_seed
+        self.calendar = calendar
 
     def __iter__(self) -> Iterator[MarketDataEvent]:
         rng = random.Random(self.seed)
@@ -92,17 +105,19 @@ class SyntheticFeed:
         sigma = self.annual_volatility / math.sqrt(TRADING_DAYS_PER_YEAR)
         mu = self.annual_drift / TRADING_DAYS_PER_YEAR
         prev_close = self.start_price
-        day = _roll_to_weekday(self.start)
+        day = self._trading_day(self.start)
 
         for _ in range(self.n_bars):
+            share = self._session_share(day)  # of a regular session's time
+            s = sigma * math.sqrt(share)
             open_ = round(prev_close * math.exp(rng.gauss(0.0, sigma * 0.25)), 2)
-            shock = rng.gauss(0.0, sigma)
+            shock = rng.gauss(0.0, s)
             if self.correlation:
-                shock = sigma * (w_market * market.gauss(0.0, 1.0)) + w_own * shock
-            close = round(open_ * math.exp(mu - 0.5 * sigma**2 + shock), 2)
-            high = round(max(open_, close) * math.exp(abs(rng.gauss(0.0, sigma * 0.5))), 2)
-            low = round(min(open_, close) * math.exp(-abs(rng.gauss(0.0, sigma * 0.5))), 2)
-            volume = int(1_000_000 * math.exp(rng.gauss(0.0, 0.25)))
+                shock = s * (w_market * market.gauss(0.0, 1.0)) + w_own * shock
+            close = round(open_ * math.exp(mu * share - 0.5 * s**2 + shock), 2)
+            high = round(max(open_, close) * math.exp(abs(rng.gauss(0.0, s * 0.5))), 2)
+            low = round(min(open_, close) * math.exp(-abs(rng.gauss(0.0, s * 0.5))), 2)
+            volume = int(1_000_000 * share * math.exp(rng.gauss(0.0, 0.25)))
             yield MarketDataEvent(
                 symbol=self.symbol,
                 timestamp=day,
@@ -113,13 +128,20 @@ class SyntheticFeed:
                 volume=volume,
             )
             prev_close = close
-            day = _roll_to_weekday(day + timedelta(days=1))
+            day = self._trading_day(day + timedelta(days=1))
 
+    def _trading_day(self, day: datetime) -> datetime:
+        """*day*, or the next trading day, at the same time of day."""
+        if self.calendar == "weekdays":
+            while day.weekday() >= 5:  # Saturday = 5, Sunday = 6
+                day += timedelta(days=1)
+            return day
+        return datetime.combine(nyse.next_trading_day(day.date()), day.timetz())
 
-def _roll_to_weekday(day: datetime) -> datetime:
-    while day.weekday() >= 5:  # Saturday = 5, Sunday = 6
-        day += timedelta(days=1)
-    return day
+    def _session_share(self, day: datetime) -> float:
+        if self.calendar == "nyse" and day.date() in nyse.early_closes(day.year):
+            return _EARLY_HOURS / _SESSION_HOURS
+        return 1.0
 
 
 def merge_feeds(feeds: Sequence[Feed]) -> Iterator[tuple[datetime, list[MarketDataEvent]]]:

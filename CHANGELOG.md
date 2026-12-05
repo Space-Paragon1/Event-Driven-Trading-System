@@ -87,6 +87,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **Synthetic bars follow the New York Stock Exchange's calendar.** There are no bars on
+  its holidays, and its early-close days have a 3.5-hour session, with drift, variance and
+  volume scaled to match. The calendar (`trading.market_data.nyse`) is worked out from the
+  exchange's rules, including observed holidays, Good Friday and its unscheduled closures,
+  and matches the published calendar for every trading day and early close from 2000 to
+  2027. Seeded synthetic runs therefore give different results: `simulation.calendar:
+  weekdays` restores the previous bars exactly.
 - **Paper-trading stop-losses and take-profits rest at Alpaca.** A stop and a take-profit
   for one position are sent as a single one-cancels-other order, and a lone one as a plain
   `gtc` stop or limit order, so they act within a bar and while the trader is down. They

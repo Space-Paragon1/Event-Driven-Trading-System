@@ -12,12 +12,13 @@ simulation:
   data_source: synthetic       # synthetic | csv | yfinance
   seed: 42                     # synthetic prices and the random strategy
 
-  # synthetic: geometric Brownian motion on business days
+  # synthetic: geometric Brownian motion, one bar per trading day
   n_bars: 252
   start_price: 150.0
   annual_drift: 0.08
   annual_volatility: 0.25
   correlation: 0.0             # shared market factor across symbols, in [0, 1)
+  calendar: nyse               # nyse (holidays, early closes) | weekdays (every weekday)
 
   # yfinance (pip install 'event-driven-trading-system[data]')
   start: "2024-01-01"

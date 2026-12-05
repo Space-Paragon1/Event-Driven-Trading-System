@@ -20,6 +20,7 @@ from typing import Any, Union, get_args, get_origin, get_type_hints
 import yaml
 
 from trading.errors import ConfigError
+from trading.market_data.feed import CALENDARS
 from trading.order_manager.manager import SIZING_MODES
 from trading.signal.registry import EXACT_SYMBOLS, MIN_SYMBOLS, NEEDS_SHORTING, STRATEGIES
 
@@ -79,6 +80,7 @@ class SimulationConfig:
     annual_drift: float = 0.08
     annual_volatility: float = 0.25
     correlation: float = 0.0
+    calendar: str = "nyse"  # nyse | weekdays
     # yfinance
     start: str = "2024-01-01"
     end: str = "2024-12-31"
@@ -100,6 +102,11 @@ class SimulationConfig:
         _check(self.start_price > 0, "simulation.start_price", "must be positive")
         _check(self.annual_volatility >= 0, "simulation.annual_volatility", "must be >= 0")
         _check(0 <= self.correlation < 1, "simulation.correlation", "must be in [0, 1)")
+        _check(
+            self.calendar in CALENDARS,
+            "simulation.calendar",
+            f"must be one of {', '.join(CALENDARS)} (got {self.calendar!r})",
+        )
         _check(
             self.data_source != "csv" or bool(self.csv_path),
             "simulation.csv_path",

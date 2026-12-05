@@ -78,6 +78,8 @@ trading --config my.yaml -v                             # full config, log every
 | `trading walk-forward` | Tune on one window, test on the next unseen one, repeat |
 | `trading paper` | Paper-trade on live Alpaca bars |
 | `trading runs` | List stored runs, sweeps and paper sessions |
+| `trading health` | Check a paper trader's heartbeat, for container health checks |
+| `trading compare` | Compare a paper session with a backtest over the same bars |
 
 `python -m trading` works too, as does `python main.py` from a checkout. `trading-backtest`,
 the command's name before 0.3.0, still works. Run `trading COMMAND --help` for every
@@ -87,41 +89,41 @@ option.
 <summary>Sample output</summary>
 
 ```text
-19:58:59  [Signal]     AAPL 2024-03-13 00:00  BUY strength=0.0076
-19:58:59  [Order]      AAPL 2024-03-13 00:00  O000001 BUY 400 MARKET @ ref 181.90  (signal)
-19:58:59  [Approved]   AAPL 2024-03-13 00:00  O000001
-19:58:59  [Fill]       AAPL 2024-03-14 00:00  O000001 BUY 400 @ 182.9983  comm=4.00
+19:58:59  [Signal]     AAPL 2024-03-15 00:00  BUY strength=0.0076
+19:58:59  [Order]      AAPL 2024-03-15 00:00  O000001 BUY 400 MARKET @ ref 181.90  (signal)
+19:58:59  [Approved]   AAPL 2024-03-15 00:00  O000001
+19:58:59  [Fill]       AAPL 2024-03-18 00:00  O000001 BUY 400 @ 182.9983  comm=4.00
 ...
 
-Backtest  AAPL | ma_crossover | synthetic data | 504 bars (2024-01-02 to 2025-12-05)
+Backtest  AAPL | ma_crossover | synthetic data | 504 bars (2024-01-02 to 2026-01-05)
 
 ==============================================
   PERFORMANCE REPORT
 ==============================================
-  Final equity                      $90,330.60
-  Total return                         -9.67 %
-  Buy & hold                          -18.49 %
-  CAGR                                 -4.96 %
-  Volatility (ann.)                     9.25 %
-  Sharpe ratio                          -0.503
-  Sortino ratio                         -0.700
-  Max drawdown             14.89 %  (452 bars)
-  Calmar ratio                          -0.333
+  Final equity                      $92,052.56
+  Total return                         -7.95 %
+  Buy & hold                          -19.82 %
+  CAGR                                 -4.06 %
+  Volatility (ann.)                     9.31 %
+  Sharpe ratio                          -0.398
+  Sortino ratio                         -0.561
+  Max drawdown             12.77 %  (452 bars)
+  Calmar ratio                          -0.318
 ----------------------------------------------
-  Round trips                               15
-  Win rate                              33.3 %
-  Profit factor                          0.311
-  Avg trade P&L                       $-936.86
-  Fills                                     31
-  Commission                           $124.00
-  Exposure                              40.1 %
-  Turnover                              16.60x
+  Round trips                               14
+  Win rate                              35.7 %
+  Profit factor                          0.332
+  Avg trade P&L                       $-841.65
+  Fills                                     29
+  Commission                           $116.00
+  Exposure                              40.3 %
+  Turnover                              15.47x
   Risk vetoes                                0
 ==============================================
 ```
 
-The order is placed on the signal bar's close (03-13) and filled at the next bar's open
-(03-14). Logs go to stderr and results to stdout.
+The order is placed on the signal bar's close (Friday 03-15) and filled at the next bar's
+open (Monday 03-18). Logs go to stderr and results to stdout.
 </details>
 
 ## How it works
@@ -217,6 +219,12 @@ for timestamp, bars in merge_feeds(feeds):
 Feeds are merged into time slices, and a symbol missing from a slice keeps its last price.
 Synthetic feeds can share a market factor (`simulation.correlation`), CSV takes a path
 template such as `data/{symbol}.csv`, and Yahoo Finance downloads each symbol.
+
+Synthetic bars fall on the New York Stock Exchange's trading days: none on its holidays,
+and a 3.5-hour session on its early-close days, with proportionally less drift, variance
+and volume. The calendar is worked out from the exchange's rules and matches its published
+calendar from 2000 on. `simulation.calendar: weekdays` puts a full session on every
+weekday instead, as earlier versions did, and reproduces their bars.
 
 ### Orders and fills
 
@@ -644,8 +652,8 @@ Session to date: 2026-03-01 to 2026-03-21, 21 day(s)
 
 A table of every day's equity follows. A resumed session is compared as a whole. `--run`
 picks an earlier session by its last run, and `--db` reads another run store. A dry run fills on the
-simulator, so it matches its backtest exactly. Sessions stored before 0.4.0 did not keep
-their warm-up bars, and their backtest starts cold.
+simulator, so it matches its backtest exactly. Sessions stored by earlier versions did not
+keep their warm-up bars, and their backtest starts cold.
 
 With daily bars, a day is complete once the trader has traded its bar, a minute before
 the next open. Fills that came after the last complete bar are listed as pending until its
@@ -816,7 +824,6 @@ These are deliberate scope limits, not oversights:
   events within a bar is assumed (stops before take-profits).
 - No margin model, borrow fees or interest on cash. Leverage is capped by
   `max_gross_leverage`, not by buying power.
-- The synthetic calendar skips weekends but not market holidays.
 - Yahoo Finance data is split/dividend-adjusted and unofficial. Use CSV for data you
   control.
 - A resumed paper session cancels and replaces the previous session's exits, leaving its

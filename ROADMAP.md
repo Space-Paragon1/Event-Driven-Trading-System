@@ -138,7 +138,7 @@ each release phase brings the README and changelog up to date with everything be
 
 ## Phase 7: Simulation realism (0.5.0)
 
-- [ ] Exchange calendar for synthetic data: holidays and early closes
+- [x] Exchange calendar for synthetic data: holidays and early closes
 - [ ] Short borrow fees and interest on cash
 - [ ] Buying-power check: orders the account cannot fund are rejected
 - [ ] Spread- and volume-based slippage model alongside fixed basis points
