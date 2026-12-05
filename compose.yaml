@@ -10,7 +10,7 @@
 services:
   trader:
     build: .
-    image: event-driven-trading-system
+    image: event-trading-system
     command: ["paper", "--config", "/config/paper.yaml"]
     env_file: .env                  # secrets: kept out of the image and the config
     environment:

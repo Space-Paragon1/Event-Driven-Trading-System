@@ -124,7 +124,7 @@ def test_requests_go_to_the_paper_endpoint_with_auth_headers() -> None:
     assert (method, url, body) == ("GET", f"{PAPER_URL}/v2/account", None)
     assert headers["APCA-API-KEY-ID"] == "key-id"
     assert headers["APCA-API-SECRET-KEY"] == "secret"
-    assert headers["User-Agent"] == f"event-driven-trading-system/{__version__}"
+    assert headers["User-Agent"] == f"event-trading-system/{__version__}"
 
 
 @pytest.mark.parametrize("flag", ["trading_blocked", "account_blocked"])

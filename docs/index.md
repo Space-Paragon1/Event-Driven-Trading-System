@@ -17,11 +17,11 @@ Python 3.11 or newer. The core needs only PyYAML; the extras add Yahoo Finance d
 (`data`) and charts (`viz`).
 
 ```bash
-pip install "event-driven-trading-system[all] @ git+https://github.com/Space-Paragon1/Event-Driven-Trading-System"
+pip install "event-trading-system[all]"
 trading                                   # a backtest on synthetic data
 ```
 
-Tagged releases are published to PyPI as `event-driven-trading-system`.
+The package is `event-trading-system` on PyPI; in Python it is `import trading`.
 
 ## In five lines
 

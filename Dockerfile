@@ -3,8 +3,8 @@
 # The trading command and its two dependencies, run as an unprivileged user.
 # No secrets are baked in: pass them in the environment (see compose.yaml).
 #
-#   docker build -t event-driven-trading-system .
-#   docker run --rm event-driven-trading-system --bars 500 --no-db
+#   docker build -t event-trading-system .
+#   docker run --rm event-trading-system --bars 500 --no-db
 
 ARG PYTHON_VERSION=3.12
 
@@ -16,7 +16,7 @@ COPY src ./src
 RUN /opt/venv/bin/pip install --no-cache-dir .
 
 FROM python:${PYTHON_VERSION}-slim
-LABEL org.opencontainers.image.title="event-driven-trading-system" \
+LABEL org.opencontainers.image.title="event-trading-system" \
       org.opencontainers.image.description="Event-driven backtesting and Alpaca paper trading" \
       org.opencontainers.image.source="https://github.com/Space-Paragon1/Event-Driven-Trading-System" \
       org.opencontainers.image.licenses="MIT"

@@ -49,7 +49,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/project/event-driven-trading-system/
+      url: https://pypi.org/project/event-trading-system/
     permissions:
       id-token: write  # trusted publishing
     steps:

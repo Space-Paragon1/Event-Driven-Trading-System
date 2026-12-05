@@ -20,7 +20,7 @@ simulation:
   correlation: 0.0             # shared market factor across symbols, in [0, 1)
   calendar: nyse               # nyse (holidays, early closes) | weekdays (every weekday)
 
-  # yfinance (pip install 'event-driven-trading-system[data]')
+  # yfinance (pip install 'event-trading-system[data]')
   start: "2024-01-01"          # first day
   end: "2024-12-31"            # exclusive
   interval: 1d                 # 1d | 1wk | 1mo | 1h | ...

@@ -11,7 +11,7 @@ with trusted publishing, and creates the GitHub release with the changelog's not
 
    | Field | Value |
    |---|---|
-   | PyPI project name | `event-driven-trading-system` |
+   | PyPI project name | `event-trading-system` |
    | Owner | `Space-Paragon1` |
    | Repository name | `Event-Driven-Trading-System` |
    | Workflow name | `release.yml` |

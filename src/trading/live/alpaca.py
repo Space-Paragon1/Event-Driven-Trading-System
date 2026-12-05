@@ -422,7 +422,7 @@ class AlpacaClient:
             "APCA-API-KEY-ID": self._credentials.key_id,
             "APCA-API-SECRET-KEY": self._credentials.secret_key,
             "Accept": "application/json",
-            "User-Agent": f"event-driven-trading-system/{__version__}",
+            "User-Agent": f"event-trading-system/{__version__}",
         }
         data = None
         if body is not None:

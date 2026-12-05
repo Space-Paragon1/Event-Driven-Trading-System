@@ -186,6 +186,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **The package is `event-trading-system` on PyPI**, as `event-driven-trading-system`
+  belongs to another project there. `import trading` and the `trading` command are
+  unchanged. The HTTP User-Agent, the Docker image and the install hints in error
+  messages use the new name.
 - **Synthetic bars follow the New York Stock Exchange's calendar.** There are no bars on
   its holidays, and its early-close days have a 3.5-hour session, with drift, variance and
   volume scaled to match. The calendar (`trading.market_data.nyse`) is worked out from the

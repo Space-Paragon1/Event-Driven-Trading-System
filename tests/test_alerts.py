@@ -53,7 +53,7 @@ def test_an_alert_is_posted_as_json(caplog: pytest.LogCaptureFixture) -> None:
     assert "WARNING" not in caplog.text  # delivered: nothing to report
     ((method, url, headers, payload),) = hook.requests
     assert (method, url, headers["Content-Type"]) == ("POST", URL, "application/json")
-    assert headers["User-Agent"].startswith("event-driven-trading-system/")
+    assert headers["User-Agent"].startswith("event-trading-system/")
     assert payload == {
         "text": "[paper r1] Session started",
         "kind": "session",

@@ -18,7 +18,7 @@ The goal is results you can trust: **no look-ahead**, **correct long/short accou
 **mark-to-market metrics on every bar**, and **deterministic, reproducible runs**, each
 property enforced by tests.
 
-![Backtest chart: price with fills, equity vs. buy-and-hold, and drawdown](docs/images/backtest.png)
+![Backtest chart: price with fills, equity vs. buy-and-hold, and drawdown](https://raw.githubusercontent.com/Space-Paragon1/Event-Driven-Trading-System/main/docs/images/backtest.png)
 
 <sub>Two years of synthetic daily bars, 5/20 SMA crossover, long-only. Reproduce it with
 `make demo`.</sub>
@@ -52,12 +52,17 @@ property enforced by tests.
 ## Quick start
 
 ```bash
+pip install "event-trading-system[all]"   # core needs only PyYAML; [all] adds Yahoo data, charts
+trading                                   # synthetic data, MA crossover
+```
+
+To work on the code, install from a clone instead:
+
+```bash
 git clone https://github.com/Space-Paragon1/Event-Driven-Trading-System.git
 cd Event-Driven-Trading-System
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -e ".[all]"                              # core needs only PyYAML
-
-trading                                              # synthetic data, MA crossover
+pip install -e ".[dev]"
 ```
 
 ```bash
@@ -807,8 +812,8 @@ docker compose ps                 # shows whether the trader is healthy
   `docker compose run --rm --entrypoint rm trader /data/KILL`.
 
 The image alone runs any command, for example a backtest:
-`docker build -t event-driven-trading-system .` then
-`docker run --rm event-driven-trading-system --bars 500 --no-db`. Outside Docker,
+`docker build -t event-trading-system .` then
+`docker run --rm event-trading-system --bars 500 --no-db`. Outside Docker,
 `trading health --config my.yaml` exits 0 if the trader is healthy and 1 if not.
 
 The [deployment guide](docs/deployment.md) takes it from a fresh cloud VM to a trader

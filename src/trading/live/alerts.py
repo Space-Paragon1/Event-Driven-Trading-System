@@ -188,7 +188,7 @@ class Alerter:
         body = json.dumps(payload, default=jsonable).encode()
         headers = {
             "Content-Type": "application/json",
-            "User-Agent": f"event-driven-trading-system/{__version__}",
+            "User-Agent": f"event-trading-system/{__version__}",
         }
         problem = ""
         for attempt in range(self.attempts):
