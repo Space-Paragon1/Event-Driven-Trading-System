@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools>=84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -26,23 +26,23 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "pyyaml>=6.0",
-    "tzdata>=2024.1",  # New York market hours where the OS has no time zone database
+    "pyyaml>=6.0.4",
+    "tzdata>=2026.6",  # New York market hours where the OS has no time zone database
 ]
 
 [project.optional-dependencies]
-data = ["yfinance>=0.2.40"]
-viz = ["matplotlib>=3.7"]
+data = ["yfinance>=1.8.0"]
+viz = ["matplotlib>=3.11.2"]
 all = ["event-driven-trading-system[data,viz]"]
 dev = [
     "event-driven-trading-system[all]",
-    "pytest>=8.0",
-    "pytest-cov>=5.0",
-    "hypothesis>=6.100",
-    "ruff>=0.6",
-    "mypy>=1.11",
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "hypothesis>=6.170.27",
+    "ruff>=0.17.6",
+    "mypy>=2.4.1",
     "types-PyYAML",
-    "pre-commit>=3.7",
+    "pre-commit>=4.7.0",
 ]
 
 [project.scripts]
