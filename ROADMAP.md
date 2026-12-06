@@ -41,11 +41,13 @@ each release phase brings the README and changelog up to date with everything be
 | 3. Research tools | 0.3.0 | Done |
 | 4. Paper trading | 0.3.0 | Done |
 | 5. Release 0.3.0 | 0.3.0 | Done |
-| 6. Paper trading as a service | 0.4.0 | **In progress** |
-| 7. Simulation realism | 0.5.0 | Not started |
-| 8. Research evidence | 0.5.0 | Not started |
-| 9. Docs and distribution | 1.0.0 | Not started |
-| 10. Live trading (gated) | after 1.0 | Not started |
+| 6. Paper trading as a service | 1.0.0 | Done except the four-week paper run |
+| 7. Simulation realism | 1.0.0 | Done |
+| 8. Research evidence | 1.0.0 | Done |
+| 9. Docs and distribution | 1.0.0 | Done |
+| 10. Live trading (gated) | after 1.0 | Gated: no strategy has passed Phase 8 |
+
+Phases 6 to 8 were planned as 0.4.0 and 0.5.0 and shipped together in 1.0.0.
 
 ---
 
@@ -158,12 +160,12 @@ each release phase brings the README and changelog up to date with everything be
 - [x] Documentation site on GitHub Pages: tutorial, architecture, config reference, API
       reference
 - [x] Examples: custom strategy, sweep, walk-forward, paper trading
-- [ ] Published to PyPI from tagged releases with trusted publishing
+- [x] Published to PyPI from tagged releases with trusted publishing
 - [x] Coverage reported from CI instead of a hard-coded badge
 - [x] Throughput benchmark (bars per second) tracked in CI
 - [x] CONTRIBUTING, SECURITY, code of conduct, issue and pull request templates
 - [x] Dependabot for Python dependencies and GitHub Actions
-- [ ] Public API documented with a deprecation policy; 1.0.0 released
+- [x] Public API documented with a deprecation policy; 1.0.0 released
 
 ## Phase 10: Live trading (after 1.0, gated)
 
