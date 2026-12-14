@@ -1,6 +1,7 @@
 # Event-Driven Trading System
 
 [![CI](https://github.com/Space-Paragon1/Event-Driven-Trading-System/actions/workflows/ci.yml/badge.svg)](https://github.com/Space-Paragon1/Event-Driven-Trading-System/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/event-trading-system)](https://pypi.org/project/event-trading-system/)
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-blue)
 [![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fspace-paragon1.github.io%2FEvent-Driven-Trading-System%2Fcoverage.json)](https://github.com/Space-Paragon1/Event-Driven-Trading-System/actions/workflows/docs.yml)
 [![Docs](https://img.shields.io/badge/docs-site-blue)](https://space-paragon1.github.io/Event-Driven-Trading-System/)
