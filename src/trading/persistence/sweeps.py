@@ -79,8 +79,8 @@ def list_runs(db_path: str, limit: int = 20) -> list[StoredRun]:
         summary = "unfinished" if ret is None else f"return {ret:+.2f}%"
         out.append(StoredRun(run_id, kind, started, f"{symbols} {strategy}", summary))
     for sweep_id, kind, created, metric, summary_json in sweeps:
-        summary = json.loads(summary_json) if summary_json else {}
-        best = summary.get("best_params") or summary.get("out_of_sample", {})
+        details = json.loads(summary_json) if summary_json else {}
+        best = details.get("best_params") or details.get("out_of_sample", {})
         out.append(StoredRun(sweep_id, kind, created, f"by {metric}", _short(best)))
     out.sort(key=lambda r: r.created, reverse=True)
     return out[:limit]
